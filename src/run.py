@@ -1,43 +1,214 @@
 """
-SmolDealz — Continuous Chat Pipeline Entrypoint
-Run from project root:
-  uv run -m src.run                  (Python Diff-Router chat loop)
-  uv run -m src.run --orchestrator   (OrchestratorAgent chat loop)
+SmolDealz — Pipeline Entrypoint
+Run from project root:  uv run -m src.run  (or python -m src.run)
 """
+import contextlib
+import io
+import re
 import sys
+from typing import Any, Callable, Optional
+
 from dotenv import load_dotenv
 load_dotenv()
 
-from src.state import artifacts, clear_offers, reset_artifacts
+from src.state import artifacts, reset_artifacts
 from src.schemas import BestDeal, UserIntent
 from src.agents.intent_agent import intent_agent
-from src.agents.item_agent import item_agent, close_browser, search_all_stores_parallel
+from src.agents.item_agent import item_agent, close_browser
 from src.agents.eval_agent import eval_agent
-from src.agents.orchestrator_agent import orchestrator_agent
+
+EmitFn = Callable[[dict[str, Any]], None]
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 
-def _decide_route(old_intent: UserIntent | None, new_intent: UserIntent) -> str:
-    """Determine which pipeline stages to run based on what changed since the previous turn."""
-    if old_intent is None:
-        return "full_search"
+class _StreamTee(io.TextIOBase):
+    """Mirrors stdout to the terminal while forwarding complete lines to `emit`."""
 
-    same_region = old_intent.region.strip().lower() == new_intent.region.strip().lower()
-    same_category = old_intent.category.strip().lower() == new_intent.category.strip().lower()
-    same_item = old_intent.item.strip().lower() == new_intent.item.strip().lower()
+    def __init__(self, original: io.TextIOBase, emit: EmitFn):
+        self._original = original
+        self._emit = emit
+        self._buffer = ""
+        self._emitting = False
 
-    if same_region and same_category and same_item and artifacts.get("offers"):
-        return "re_evaluate"
-    if same_region and same_category and artifacts.get("stores"):
-        return "search_same_stores"
-    return "full_search"
+    def write(self, text: str) -> int:
+        self._original.write(text)
+        if self._emitting:
+            return len(text)
+        self._buffer += text
+        while "\n" in self._buffer:
+            line, self._buffer = self._buffer.split("\n", 1)
+            clean = _ANSI_RE.sub("", line).rstrip()
+            if clean:
+                self._emitting = True
+                try:
+                    self._emit({"type": "log", "text": clean})
+                finally:
+                    self._emitting = False
+        return len(text)
+
+    def flush(self) -> None:
+        self._original.flush()
+        if not self._emitting and self._buffer.strip():
+            clean = _ANSI_RE.sub("", self._buffer).rstrip()
+            if clean:
+                self._emitting = True
+                try:
+                    self._emit({"type": "log", "text": clean})
+                finally:
+                    self._emitting = False
+            self._buffer = ""
 
 
-def _print_results(item: str, qty: int, currency: str) -> None:
-    """Print the winning BestDeal and the top 5 offers summary."""
+def _serialize(obj: Any) -> Any:
+    """Convert Pydantic models (or lists of them) into JSON-safe dicts."""
+    if hasattr(obj, "model_dump"):
+        return obj.model_dump()
+    if isinstance(obj, list):
+        return [_serialize(item) for item in obj]
+    return obj
+
+
+def _emit(emit: Optional[EmitFn], event: dict[str, Any]) -> None:
+    if emit is not None:
+        emit(event)
+
+
+def run(user_input: str, emit: Optional[EmitFn] = None):
+    reset_artifacts()
+
+    tee = _StreamTee(sys.stdout, emit) if emit is not None else None
+    cm = contextlib.redirect_stdout(tee) if tee is not None else contextlib.nullcontext()
+
+    with cm:
+        return _run_pipeline(user_input, emit)
+
+
+def _run_pipeline(user_input: str, emit: Optional[EmitFn]):
+    print("\n" + "=" * 55)
+    print("🤖  SmolDealz Pipeline")
+    print("=" * 55)
+
+    # ── 1. Parse intent ───────────────────────────────────────
+    _emit(emit, {
+        "type": "stage",
+        "step": 1,
+        "id": "intent",
+        "status": "running",
+        "detail": f"Understanding request: '{user_input}'",
+    })
+    print(f"\n[1/3] IntentFinderAgent ← '{user_input}'")
+    intent_agent.run(
+        f"Parse this request and save the intent: '{user_input}'. "
+        "Ask a clarifying question first if anything is ambiguous, then call save_intent once."
+    )
+    intent = artifacts.get("intent")
+    print(f"      ✅ intent = {intent}")
+
+    if isinstance(intent, UserIntent):
+        item = intent.item
+        region = intent.region
+        qty = intent.quantity
+        max_budget = intent.max_budget
+        currency = intent.currency
+    elif isinstance(intent, dict):
+        item = intent.get("item", user_input)
+        region = intent.get("region", "Sri Lanka")
+        qty = intent.get("quantity", 1)
+        max_budget = intent.get("max_budget")
+        currency = intent.get("currency", "LKR")
+    else:
+        item, region, qty, max_budget, currency = user_input, "Sri Lanka", 1, None, "LKR"
+
+    _emit(emit, {
+        "type": "stage",
+        "step": 1,
+        "id": "intent",
+        "status": "done",
+        "detail": f"Parsed: {qty}x {item} in {region}",
+        "data": {
+            "item": item,
+            "quantity": qty,
+            "region": region,
+            "max_budget": max_budget,
+            "currency": currency,
+        },
+    })
+
+    # ── 2. Find items ─────────────────────────────────────────
+    _emit(emit, {
+        "type": "stage",
+        "step": 2,
+        "id": "search",
+        "status": "running",
+        "detail": f"Discovering stores & searching for '{item}' in {region}...",
+    })
+    print(f"\n[2/3] ItemFinderAgent ← item='{item}', region='{region}'")
+    try:
+        item_agent.run(
+            f"Find product listings and prices for '{item}' in '{region}'. "
+            "First call discover_stores, then search each store using the tiered protocol, "
+            "inspect product details, and save verified offers using save_product_offer."
+        )
+    finally:
+        close_browser()
+
+    store_names = [s.name for s in artifacts.get("stores", [])]
+    offers_list = artifacts.get("offers", [])
+    print(f"      ✅ stores = {store_names}")
+    print(f"      ✅ offers count = {len(offers_list)}")
+
+    _emit(emit, {
+        "type": "stage",
+        "step": 2,
+        "id": "search",
+        "status": "done",
+        "detail": f"Checked {len(store_names)} stores, found {len(offers_list)} offers",
+        "data": {
+            "stores": store_names,
+            "offers_count": len(offers_list),
+        },
+    })
+
+    # ── 3. Evaluate ───────────────────────────────────────────
+    offers = artifacts.get("offers", [])
+    if not offers:
+        artifacts["best_deal"] = {"error": f"No offers found for '{item}' in '{region}'."}
+        _emit(emit, {
+            "type": "stage",
+            "step": 3,
+            "id": "evaluate",
+            "status": "done",
+            "detail": f"No offers found for '{item}' in '{region}'.",
+        })
+    else:
+        budget_note = f" within a max total budget of {max_budget} {currency}" if max_budget is not None else ""
+        _emit(emit, {
+            "type": "stage",
+            "step": 3,
+            "id": "evaluate",
+            "status": "running",
+            "detail": f"Comparing {len(offers)} offers (need qty={qty}{budget_note})...",
+        })
+        print(f"\n[3/3] EvaluationAgent ← {len(offers)} offers, need qty={qty}{budget_note}")
+        eval_agent.run(
+            f"Evaluate the offers for '{item}' (quantity={qty}{budget_note}). "
+            "Call get_evaluation_context(), filter out invalid/irrelevant/out-of-stock offers, "
+            "and save the best deal with save_best_deal (or save_no_deal if none qualify)."
+        )
+        _emit(emit, {
+            "type": "stage",
+            "step": 3,
+            "id": "evaluate",
+            "status": "done",
+            "detail": "Evaluation complete",
+        })
+    print(f"      ✅ best_deal = {artifacts['best_deal']}")
+
+    # ── Result ────────────────────────────────────────────────
     print("\n" + "=" * 55)
     print("🎯  RESULT")
     print("=" * 55)
-    deal = artifacts.get("best_deal")
+    deal = artifacts["best_deal"]
     if isinstance(deal, BestDeal):
         print(f"🏆  Best deal for {qty}x {deal.matched_item}:")
         print(f"    Store : {deal.store}")
@@ -45,8 +216,6 @@ def _print_results(item: str, qty: int, currency: str) -> None:
         print(f"    Total : {currency} {deal.total_price}")
         print(f"    Stock : {deal.stock}")
         print(f"    Link  : {deal.url}")
-        if deal.screenshot_path:
-            print(f"    Proof : {deal.screenshot_path}")
         if deal.reasoning:
             print(f"    Why   : {deal.reasoning}")
     elif isinstance(deal, dict) and "error" in deal:
@@ -58,176 +227,27 @@ def _print_results(item: str, qty: int, currency: str) -> None:
         print(f"    Total : {currency} {deal.get('total_price')}")
         print(f"    Stock : {deal.get('stock')}")
         print(f"    Link  : {deal.get('url')}")
-        if deal.get("screenshot_path"):
-            print(f"    Proof : {deal.get('screenshot_path')}")
     else:
         print("❌  No deal selected.")
 
-    _print_top_deals(artifacts.get("offers", []), qty=qty, default_currency=currency, limit=5)
+    _emit(emit, {
+        "type": "complete",
+        "best_deal": _serialize(deal),
+        "offers": _serialize(offers),
+        "currency": currency,
+        "quantity": qty,
+    })
 
-
-def _print_top_deals(offers: list, qty: int = 1, default_currency: str = "LKR", limit: int = 5) -> None:
-    """Print up to `limit` valid offers sorted by availability and price with clickable URLs."""
-    priced = []
-    for o in offers:
-        price = o.price if hasattr(o, "price") else o.get("price", 0.0)
-        if price <= 0:
-            continue
-        in_stock = o.in_stock if hasattr(o, "in_stock") else o.get("in_stock", True)
-        stock_qty = o.stock_quantity if hasattr(o, "stock_quantity") else o.get("stock_quantity")
-        screenshot_path = o.screenshot_path if hasattr(o, "screenshot_path") else o.get("screenshot_path")
-        price_source = o.price_source if hasattr(o, "price_source") else o.get("price_source")
-        priced.append({
-            "store": o.store if hasattr(o, "store") else o.get("store", ""),
-            "title": o.title if hasattr(o, "title") else o.get("title", ""),
-            "unit_price": price,
-            "total_price": round(price * qty, 2),
-            "currency": (o.currency if hasattr(o, "currency") else o.get("currency")) or default_currency,
-            "in_stock": in_stock,
-            "stock_qty": stock_qty,
-            "url": o.url if hasattr(o, "url") else o.get("url", ""),
-            "screenshot_path": screenshot_path,
-            "price_source": price_source,
-        })
-
-    if not priced:
-        return
-
-    priced.sort(key=lambda x: (not x["in_stock"], x["total_price"]))
-    top = priced[:limit]
-
-    print("\n" + "-" * 55)
-    print(f"📋  TOP {len(top)} DEALS SUMMARY (qty={qty})")
-    print("-" * 55)
-    for rank, d in enumerate(top, start=1):
-        stock_label = (
-            f"In Stock ({d['stock_qty']})" if d["in_stock"] and d["stock_qty"] is not None
-            else ("In Stock" if d["in_stock"] else "Out of Stock")
-        )
-        src_label = f" [{d['price_source']}]" if d.get("price_source") else ""
-        print(f"{rank}. [{d['store']}] {d['title']}")
-        print(f"   Price : {d['currency']} {d['unit_price']} each | Total: {d['currency']} {d['total_price']} | {stock_label}{src_label}")
-        print(f"   Link  : {d['url']}")
-        if d.get("screenshot_path"):
-            print(f"   Proof : {d['screenshot_path']}")
-
-
-def run_turn(user_input: str):
-    """Run one conversational turn using the Python Diff-Router to skip redundant steps."""
-    old_intent = artifacts.get("intent") if isinstance(artifacts.get("intent"), UserIntent) else None
-
-    print("\n" + "=" * 55)
-    print("🤖  SmolDealz Pipeline")
-    print("=" * 55)
-
-    # ── 1. Parse intent (context-aware on follow-ups) ─────────
-    print(f"\n[1/3] IntentFinderAgent ← '{user_input}'")
-    if old_intent is not None:
-        intent_prompt = (
-            f"Previous intent: {old_intent.model_dump()}. "
-            f"New user message: '{user_input}'. "
-            "Treat this as a follow-up update if it modifies quantity, budget, item, or region; "
-            "preserve unchanged fields from Previous intent, then call save_intent once."
-        )
-    else:
-        intent_prompt = (
-            f"Parse this request and save the intent: '{user_input}'. "
-            "Ask a clarifying question first if anything is ambiguous, then call save_intent once."
-        )
-    intent_agent.run(intent_prompt)
-    intent = artifacts.get("intent")
-    print(f"      ✅ intent = {intent}")
-
-    if not isinstance(intent, UserIntent):
-        print("❌  Could not parse a valid UserIntent.")
-        return artifacts
-
-    route = _decide_route(old_intent, intent)
-    print(f"      🔀 route = {route}")
-
-    # ── 2. Find items (skipped or store-reused per route) ─────
-    if route == "re_evaluate":
-        print("\n[2/3] ParallelScraper ⏭️  SKIPPED (same item & region; reusing existing offers)")
-        artifacts["best_deal"] = {}
-    else:
-        force_refresh = route == "full_search"
-        if force_refresh:
-            artifacts["stores"] = []
-        clear_offers()
-
-        print(f"\n[2/3] ParallelScraper ← item='{intent.item}', region='{intent.region}', force_refresh={force_refresh}")
-        try:
-            search_all_stores_parallel(
-                item=intent.item,
-                region=intent.region,
-                force_refresh=force_refresh,
-            )
-        finally:
-            close_browser()
-
-    print(f"      ✅ stores = {[s.name for s in artifacts.get('stores', [])]}")
-    print(f"      ✅ offers count = {len(artifacts.get('offers', []))}")
-
-    # ── 3. Evaluate ───────────────────────────────────────────
-    offers = artifacts.get("offers", [])
-    if not offers:
-        artifacts["best_deal"] = {"error": f"No offers found for '{intent.item}' in '{intent.region}'."}
-    else:
-        budget_note = (
-            f" within a max total budget of {intent.max_budget} {intent.currency}"
-            if intent.max_budget is not None
-            else ""
-        )
-        print(f"\n[3/3] EvaluationAgent ← {len(offers)} offers, need qty={intent.quantity}{budget_note}")
-        eval_agent.run(
-            f"Evaluate the offers for '{intent.item}' (quantity={intent.quantity}{budget_note}). "
-            "Call get_sorted_offers(), verify the cheapest matching offer, "
-            "and call select_best_deal(offer_index=..., reasoning=...) (or save_no_deal if none qualify)."
-        )
-    print(f"      ✅ best_deal = {artifacts['best_deal']}")
-
-    _print_results(intent.item, intent.quantity, intent.currency)
     return artifacts
 
 
-def run(user_input: str):
-    """Single-shot entrypoint (resets state, then runs one turn)."""
-    reset_artifacts()
-    return run_turn(user_input)
-
-
-def chat_loop(use_orchestrator: bool = False) -> None:
-    """Continuous interactive chat loop."""
-    reset_artifacts()
-    mode_label = "OrchestratorAgent" if use_orchestrator else "Diff-Router"
-    print(f"\n💬 SmolDealz Chat ({mode_label}) — type 'exit' or 'quit' to stop.")
-
-    while True:
-        try:
-            user_input = input("\nYou: ").strip()
-        except (EOFError, KeyboardInterrupt):
-            print("\nBye!")
-            break
-
-        if not user_input:
-            continue
-        if user_input.lower() in {"exit", "quit", "q"}:
-            print("Bye!")
-            break
-
-        if use_orchestrator:
-            try:
-                response = orchestrator_agent.run(user_input, reset=False)
-                print(f"\n🤖 {response}")
-            finally:
-                close_browser()
-            intent = artifacts.get("intent")
-            if isinstance(intent, UserIntent) and artifacts.get("offers"):
-                _print_results(intent.item, intent.quantity, intent.currency)
-        else:
-            run_turn(user_input)
-
-
 if __name__ == "__main__":
-    use_orch = "--orchestrator" in sys.argv
-    chat_loop(use_orchestrator=use_orch)
+    stream_mode = "--stream" in sys.argv
+    user_input = input("What are you looking for? ").strip()
+    if not user_input:
+        user_input = "I need 3 mg90 servo motors in Sri Lanka under Rs. 3500"
+
+    if stream_mode:
+        run(user_input, emit=lambda ev: print(f"📡 EVENT -> {ev['type']}: {ev}"))
+    else:
+        run(user_input)

@@ -30,7 +30,7 @@ from playwright_stealth import Stealth
 
 from src.agents.model import model
 from src.schemas import DiscoveredStore, ProductOffer
-from src.state import artifacts
+from src.state import artifacts, emit_event
 from src.stores import get_seed_stores, save_discovered_store
 
 _USER_AGENT = (
@@ -1029,6 +1029,14 @@ def upsert_offer_to_blackboard(offer_data: dict) -> ProductOffer | None:
     return offer
 
 
+def _to_screenshot_url(screenshot_path: str | None) -> str | None:
+    """Convert a local `data/screenshots/file.png` path into `/screenshots/file.png`."""
+    if not screenshot_path:
+        return None
+    filename = os.path.basename(screenshot_path.replace("\\", "/"))
+    return f"/screenshots/{filename}" if filename else None
+
+
 async def _scrape_single_store_worker_async(
     browser: Browser,
     semaphore: asyncio.Semaphore,
@@ -1043,10 +1051,37 @@ async def _scrape_single_store_worker_async(
             viewport={"width": 1280, "height": 860},
         )
         store_domain = urlparse(store.url).netloc.lower().removeprefix("www.")
+        store_id = store_domain or store.name.lower()
         inspected_offers = []
         in_stock_count = 0
+
+        emit_event({
+            "type": "worker_update",
+            "store_id": store_id,
+            "name": store.name,
+            "base_url": store.url,
+            "status": "searching",
+        })
+
         try:
             tier_used, candidates = await search_store_tiered_async(context, store, search_query)
+            if not candidates:
+                emit_event({
+                    "type": "worker_update",
+                    "store_id": store_id,
+                    "status": "failed",
+                    "success": False,
+                    "error": "No matching products found",
+                })
+            else:
+                emit_event({
+                    "type": "worker_update",
+                    "store_id": store_id,
+                    "status": "extracting",
+                    "product_url": candidates[0]["url"],
+                    "title": candidates[0].get("title") or "",
+                })
+
             for cand in candidates[: max(max_products * 2, 4)]:
                 details = await inspect_product_page_async(
                     context=context,
@@ -1058,10 +1093,33 @@ async def _scrape_single_store_worker_async(
                 saved = upsert_offer_to_blackboard(details)
                 if saved is not None:
                     inspected_offers.append(saved.model_dump())
+                    emit_event({
+                        "type": "worker_update",
+                        "store_id": store_id,
+                        "status": "done" if saved.in_stock else "extracting",
+                        "success": bool(saved.in_stock),
+                        "title": saved.title,
+                        "price": saved.price,
+                        "currency": saved.currency,
+                        "stock": "In Stock" if saved.in_stock else "Out of Stock",
+                        "stock_quantity": saved.stock_quantity,
+                        "product_url": saved.url,
+                        "screenshot_url": _to_screenshot_url(saved.screenshot_path),
+                    })
                     if saved.in_stock:
                         in_stock_count += 1
                     if in_stock_count >= max_products:
                         break
+
+            if candidates and not inspected_offers:
+                emit_event({
+                    "type": "worker_update",
+                    "store_id": store_id,
+                    "status": "failed",
+                    "success": False,
+                    "error": "No valid priced offers found",
+                })
+
             return {
                 "store": store.name,
                 "domain": store_domain,
@@ -1071,6 +1129,13 @@ async def _scrape_single_store_worker_async(
                 "offers": inspected_offers,
             }
         except Exception as e:
+            emit_event({
+                "type": "worker_update",
+                "store_id": store_id,
+                "status": "failed",
+                "success": False,
+                "error": f"{type(e).__name__}: {e}",
+            })
             return {
                 "store": store.name,
                 "domain": store_domain,
@@ -1092,6 +1157,18 @@ async def scrape_all_stores_async(
     """Discover/reuse stores and scrape them concurrently using an async Playwright worker pool."""
     t0 = time.perf_counter()
     stores = await asyncio.to_thread(ensure_discovered_stores, item, region, force_refresh_stores)
+
+    emit_event({
+        "type": "stores_discovered",
+        "stores": [
+            {
+                "store_id": urlparse(s.url).netloc.lower().removeprefix("www.") or s.name.lower(),
+                "name": s.name,
+                "base_url": s.url,
+            }
+            for s in stores
+        ],
+    })
 
     async with async_playwright() as pw:
         browser = await pw.chromium.launch(headless=True)

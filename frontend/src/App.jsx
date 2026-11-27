@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useAgentSocket } from "./hooks/useAgentSocket";
 import StageTracker from "./components/StageTracker";
+import ParallelColumns from "./components/ParallelColumns";
 import TerminalLogs from "./components/TerminalLogs";
 import DealResult from "./components/DealResult";
 import "./App.css";
@@ -45,6 +46,7 @@ export default function App() {
             ) : (
               <div key={idx} className="agent-card">
                 <StageTracker stages={msg.stages} />
+                <ParallelColumns workers={msg.workers} />
                 <TerminalLogs logs={msg.logs} />
                 {msg.error && <div className="deal-error">{msg.error}</div>}
                 <DealResult

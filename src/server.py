@@ -6,14 +6,21 @@ Run from project root:
 
 import asyncio
 import json
+import os
 from typing import Any
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
+from src.agents.intent_agent import set_clarification_mode
 from src.run import run
 
 app = FastAPI(title="SmolDealz API")
+
+# Serve Playwright proof screenshots over HTTP at /screenshots/<filename>.png
+os.makedirs("data/screenshots", exist_ok=True)
+app.mount("/screenshots", StaticFiles(directory="data/screenshots"), name="screenshots")
 
 # Allow React dev server (localhost:5173) to connect
 app.add_middleware(
@@ -55,11 +62,13 @@ async def websocket_endpoint(websocket: WebSocket):
                 loop.call_soon_threadsafe(queue.put_nowait, event)
 
             def run_pipeline_sync() -> None:
+                set_clarification_mode(interactive=False)
                 try:
                     run(query, emit=emit)
                 except Exception as exc:
                     emit({"type": "error", "message": str(exc)})
                 finally:
+                    set_clarification_mode(interactive=True)
                     # Sentinel telling the sender loop this run is finished
                     loop.call_soon_threadsafe(queue.put_nowait, None)
 

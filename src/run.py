@@ -11,7 +11,7 @@ from typing import Any, Callable, Optional
 from dotenv import load_dotenv
 load_dotenv()
 
-from src.state import artifacts, reset_artifacts
+from src.state import artifacts, reset_artifacts, set_emitter
 from src.schemas import BestDeal, UserIntent
 from src.agents.intent_agent import intent_agent
 from src.agents.item_agent import item_agent, close_browser
@@ -75,12 +75,16 @@ def _emit(emit: Optional[EmitFn], event: dict[str, Any]) -> None:
 
 def run(user_input: str, emit: Optional[EmitFn] = None):
     reset_artifacts()
+    set_emitter(emit)
 
     tee = _StreamTee(sys.stdout, emit) if emit is not None else None
     cm = contextlib.redirect_stdout(tee) if tee is not None else contextlib.nullcontext()
 
-    with cm:
-        return _run_pipeline(user_input, emit)
+    try:
+        with cm:
+            return _run_pipeline(user_input, emit)
+    finally:
+        set_emitter(None)
 
 
 def _run_pipeline(user_input: str, emit: Optional[EmitFn]):

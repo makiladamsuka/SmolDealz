@@ -26,7 +26,6 @@ export function useAgentSocket() {
       const ev = JSON.parse(event.data);
 
       setMessages((prev) => {
-        // Update the latest assistant run message
         const idx = prev.findLastIndex((m) => m.role === "assistant");
         if (idx === -1) return prev;
 
@@ -39,6 +38,31 @@ export function useAgentSocket() {
               ? { ...s, status: ev.status, detail: ev.detail, data: ev.data ?? s.data }
               : s
           );
+        } else if (ev.type === "stores_discovered") {
+          const nextWorkers = { ...current.workers };
+          for (const store of ev.stores || []) {
+            nextWorkers[store.store_id] = {
+              store_id: store.store_id,
+              name: store.name,
+              base_url: store.base_url,
+              status: "queued",
+              success: null,
+              title: "",
+              price: null,
+              currency: current.currency || "LKR",
+              stock: null,
+              product_url: null,
+              screenshot_url: null,
+              error: null,
+            };
+          }
+          current.workers = nextWorkers;
+        } else if (ev.type === "worker_update") {
+          const existing = current.workers[ev.store_id] || { store_id: ev.store_id };
+          current.workers = {
+            ...current.workers,
+            [ev.store_id]: { ...existing, ...ev },
+          };
         } else if (ev.type === "log") {
           current.logs = [...current.logs, ev.text];
         } else if (ev.type === "complete") {
@@ -75,6 +99,7 @@ export function useAgentSocket() {
       {
         role: "assistant",
         stages: INITIAL_STAGES(),
+        workers: {},
         logs: [],
         bestDeal: null,
         offers: [],

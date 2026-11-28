@@ -13,9 +13,9 @@ load_dotenv()
 
 from src.state import artifacts, reset_artifacts, set_emitter
 from src.schemas import BestDeal, UserIntent
-from src.agents.intent_agent import intent_agent
-from src.agents.item_agent import item_agent, close_browser
-from src.agents.eval_agent import eval_agent
+from src.agents.intent_agent import parse_intent_fast
+from src.agents.eval_agent import evaluate_offers_fast
+from src.scraper import run_async, scrape_all_stores_async
 
 EmitFn = Callable[[dict[str, Any]], None]
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
@@ -100,28 +100,15 @@ def _run_pipeline(user_input: str, emit: Optional[EmitFn]):
         "status": "running",
         "detail": f"Understanding request: '{user_input}'",
     })
-    print(f"\n[1/3] IntentFinderAgent ← '{user_input}'")
-    intent_agent.run(
-        f"Parse this request and save the intent: '{user_input}'. "
-        "Ask a clarifying question first if anything is ambiguous, then call save_intent once."
-    )
-    intent = artifacts.get("intent")
+    print(f"\n[1/3] IntentFinder ← '{user_input}'")
+    intent = parse_intent_fast(user_input)
     print(f"      ✅ intent = {intent}")
 
-    if isinstance(intent, UserIntent):
-        item = intent.item
-        region = intent.region
-        qty = intent.quantity
-        max_budget = intent.max_budget
-        currency = intent.currency
-    elif isinstance(intent, dict):
-        item = intent.get("item", user_input)
-        region = intent.get("region", "Sri Lanka")
-        qty = intent.get("quantity", 1)
-        max_budget = intent.get("max_budget")
-        currency = intent.get("currency", "LKR")
-    else:
-        item, region, qty, max_budget, currency = user_input, "Sri Lanka", 1, None, "LKR"
+    item = intent.item
+    region = intent.region
+    qty = intent.quantity
+    max_budget = intent.max_budget
+    currency = intent.currency
 
     _emit(emit, {
         "type": "stage",
@@ -146,15 +133,8 @@ def _run_pipeline(user_input: str, emit: Optional[EmitFn]):
         "status": "running",
         "detail": f"Discovering stores & searching for '{item}' in {region}...",
     })
-    print(f"\n[2/3] ItemFinderAgent ← item='{item}', region='{region}'")
-    try:
-        item_agent.run(
-            f"Find product listings and prices for '{item}' in '{region}'. "
-            "First call discover_stores, then search each store using the tiered protocol, "
-            "inspect product details, and save verified offers using save_product_offer."
-        )
-    finally:
-        close_browser()
+    print(f"\n[2/3] ParallelScraper ← item='{item}', region='{region}'")
+    run_async(scrape_all_stores_async(item=item, region=region))
 
     store_names = [s.name for s in artifacts.get("stores", [])]
     offers_list = artifacts.get("offers", [])
@@ -193,12 +173,8 @@ def _run_pipeline(user_input: str, emit: Optional[EmitFn]):
             "status": "running",
             "detail": f"Comparing {len(offers)} offers (need qty={qty}{budget_note})...",
         })
-        print(f"\n[3/3] EvaluationAgent ← {len(offers)} offers, need qty={qty}{budget_note}")
-        eval_agent.run(
-            f"Evaluate the offers for '{item}' (quantity={qty}{budget_note}). "
-            "Call get_evaluation_context(), filter out invalid/irrelevant/out-of-stock offers, "
-            "and save the best deal with save_best_deal (or save_no_deal if none qualify)."
-        )
+        print(f"\n[3/3] Evaluation ← {len(offers)} offers, need qty={qty}{budget_note}")
+        evaluate_offers_fast()
         _emit(emit, {
             "type": "stage",
             "step": 3,

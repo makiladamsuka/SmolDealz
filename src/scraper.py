@@ -38,11 +38,13 @@ _USER_AGENT = (
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 )
 _SCREENSHOT_DIR = Path("data/screenshots")
+_STORE_CACHE_PATH = Path("data/stores_cache.json")
+_STORE_CACHE_TTL_SECONDS = 24 * 3600
 _STEALTH = Stealth()
 
 # Concurrency controls
 MAX_CONCURRENT_STORES = 4
-MAX_PRODUCTS_PER_STORE = 2
+MAX_PRODUCTS_PER_STORE = 1
 
 # Non-product URL path fragments to exclude from candidate product links
 _NON_PRODUCT_URL_PATTERNS = (
@@ -220,11 +222,51 @@ def _is_store_reachable(url: str) -> bool:
         return False
 
 
+def _load_cached_stores(region: str) -> list[DiscoveredStore]:
+    """Load cached stores for `region` if fresh (< 24h)."""
+    if not _STORE_CACHE_PATH.exists():
+        return []
+    try:
+        cache = json.loads(_STORE_CACHE_PATH.read_text(encoding="utf-8"))
+        entry = cache.get(region.strip().lower())
+        if not entry or (time.time() - entry.get("ts", 0)) > _STORE_CACHE_TTL_SECONDS:
+            return []
+        return [DiscoveredStore(**s) for s in entry.get("stores", [])]
+    except Exception:
+        return []
+
+
+def _save_cached_stores(region: str, stores: list[DiscoveredStore]) -> None:
+    """Persist discovered stores for `region` to avoid repeated discovery calls."""
+    if not stores:
+        return
+    try:
+        _STORE_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        cache = {}
+        if _STORE_CACHE_PATH.exists():
+            cache = json.loads(_STORE_CACHE_PATH.read_text(encoding="utf-8"))
+        cache[region.strip().lower()] = {
+            "ts": time.time(),
+            "stores": [s.model_dump() for s in stores],
+        }
+        _STORE_CACHE_PATH.write_text(json.dumps(cache, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
+
 def ensure_discovered_stores(item: str, region: str = "Sri Lanka", force_refresh: bool = False) -> list[DiscoveredStore]:
     """Ensure artifacts['stores'] is populated with verified regional stores."""
     existing_stores = artifacts.get("stores") or []
     if existing_stores and not force_refresh:
         return existing_stores
+
+    if not force_refresh:
+        cached = _load_cached_stores(region)
+        if cached:
+            artifacts["stores"] = cached
+            for s in cached:
+                save_discovered_store(s)
+            return cached
 
     seed_stores = get_seed_stores(region)
     discovered_models: list[DiscoveredStore] = []
@@ -261,6 +303,7 @@ def ensure_discovered_stores(item: str, region: str = "Sri Lanka", force_refresh
                 break
 
     artifacts["stores"] = discovered_models
+    _save_cached_stores(region, discovered_models)
     return discovered_models
 
 

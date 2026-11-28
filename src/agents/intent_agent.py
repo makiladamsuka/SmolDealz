@@ -2,7 +2,9 @@
 #  AGENT 1 — IntentFinderAgent
 #  Job: turn messy user text → clean intent dict
 # ══════════════════════════════════════════════
+import json
 import os
+import re
 from typing import Callable
 from src.agents.model import model
 from src.state import artifacts
@@ -122,6 +124,39 @@ intent_agent = ToolCallingAgent(
     instructions=instructions,
     max_steps=4, 
 )
+
+
+def parse_intent_fast(user_input: str) -> UserIntent:
+    """Single-shot JSON intent parser (1 LLM call instead of a multi-step ToolCallingAgent loop)."""
+    prompt = (
+        "Extract shopping intent from the user query into ONLY a JSON object with keys:\n"
+        '{"item": str, "quantity": int, "max_budget": number|null, "currency": str, "region": str, "category": str}\n'
+        "Rules: strip filler words from item, preserve model/part numbers (e.g. ESP32, MG90S), "
+        "defaults: quantity=1, max_budget=null, currency='LKR', region='Sri Lanka', category='electronics'.\n"
+        f"Query: {user_input}"
+    )
+    try:
+        response = model([{"role": "user", "content": prompt}])
+        raw = response.content.strip()
+        clean = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.MULTILINE).strip()
+        start = clean.find("{")
+        data, _ = json.JSONDecoder().raw_decode(clean[start:] if start != -1 else clean)
+        budget = data.get("max_budget")
+        if budget is not None and float(budget) <= 1:
+            budget = None
+        intent = UserIntent(
+            item=(data.get("item") or user_input).strip(),
+            quantity=max(1, int(data.get("quantity") or 1)),
+            max_budget=float(budget) if budget is not None else None,
+            currency=(data.get("currency") or "LKR").strip(),
+            region=(data.get("region") or "Sri Lanka").strip(),
+            category=(data.get("category") or "electronics").strip().lower(),
+        )
+    except Exception:
+        intent = UserIntent(item=user_input.strip())
+
+    artifacts["intent"] = intent
+    return intent
 
 
 if __name__ == "__main__":

@@ -2,6 +2,8 @@
 #  AGENT 3 — EvaluationAgent
 #  Job: sort/filter offers in Python, pick best match
 # ══════════════════════════════════════════════
+import json
+import re
 from pydantic import ValidationError
 from smolagents import ToolCallingAgent, tool
 
@@ -152,3 +154,101 @@ eval_agent = ToolCallingAgent(
     instructions=instructions,
     max_steps=4,
 )
+
+
+def _build_eligible_offers() -> list[dict]:
+    """Filter eligible offers (in stock, valid price, enough stock) and sort cheapest-first."""
+    _, qty, max_budget, currency = _intent_params()
+    offers = artifacts.get("offers", [])
+    eligible = []
+    for idx, o in enumerate(offers):
+        price = o.price if hasattr(o, "price") else o.get("price", 0.0)
+        in_stock = o.in_stock if hasattr(o, "in_stock") else o.get("in_stock", True)
+        stock_qty = o.stock_quantity if hasattr(o, "stock_quantity") else o.get("stock_quantity")
+        if price <= 0 or not in_stock:
+            continue
+        if stock_qty is not None and stock_qty < qty:
+            continue
+
+        total_price = round(price * qty, 2)
+        within_budget = max_budget is None or total_price <= max_budget
+        eligible.append({
+            "offer_index": idx,
+            "store": o.store if hasattr(o, "store") else o.get("store", ""),
+            "title": o.title if hasattr(o, "title") else o.get("title", ""),
+            "unit_price": price,
+            "total_price": total_price,
+            "currency": o.currency if hasattr(o, "currency") else o.get("currency", currency),
+            "stock": stock_qty if stock_qty is not None else "In Stock",
+            "within_budget": within_budget,
+            "snippet": ((o.snippet if hasattr(o, "snippet") else o.get("snippet")) or "")[:120],
+        })
+    eligible.sort(key=lambda x: (not x["within_budget"], x["total_price"]))
+    return eligible
+
+
+def evaluate_offers_fast() -> BestDeal | dict:
+    """Deterministic filter/sort + at most 1 single-shot LLM call to pick the best match."""
+    item, qty, max_budget, _ = _intent_params()
+    eligible = _build_eligible_offers()
+    if not eligible:
+        err = {"error": f"No eligible in-stock offers found for '{item}' (qty={qty})."}
+        artifacts["best_deal"] = err
+        return err
+
+    within = [c for c in eligible if c["within_budget"]]
+    if not within:
+        cheapest = eligible[0]
+        err = {
+            "error": (
+                f"All offers exceed max budget of {max_budget} {cheapest['currency']} "
+                f"(cheapest is {cheapest['currency']} {cheapest['total_price']} at {cheapest['store']})."
+            )
+        }
+        artifacts["best_deal"] = err
+        return err
+
+    top_candidates = within[:5]
+    chosen_idx = top_candidates[0]["offer_index"]
+    reasoning = f"Cheapest verified in-stock match at {top_candidates[0]['store']}."
+
+    if len(top_candidates) > 1:
+        summary_lines = [
+            f"- index={c['offer_index']} | {c['currency']} {c['total_price']} | {c['store']} | {c['title']}"
+            for c in top_candidates
+        ]
+        prompt = (
+            f"Target product: '{item}' (qty={qty}). Candidates are sorted cheapest-first:\n"
+            + "\n".join(summary_lines)
+            + '\nPick the FIRST (cheapest) index that genuinely matches the target product (not an accessory/wrong model). '
+            'Return ONLY JSON: {"offer_index": int, "reasoning": str}'
+        )
+        try:
+            response = model([{"role": "user", "content": prompt}])
+            raw = response.content.strip()
+            clean = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.MULTILINE).strip()
+            start = clean.find("{")
+            data, _ = json.JSONDecoder().raw_decode(clean[start:] if start != -1 else clean)
+            cand_idx = int(data["offer_index"])
+            if any(c["offer_index"] == cand_idx for c in top_candidates):
+                chosen_idx = cand_idx
+                reasoning = (data.get("reasoning") or reasoning).strip()
+        except Exception:
+            pass
+
+    o = artifacts["offers"][chosen_idx]
+    unit_price = o.price if hasattr(o, "price") else o["price"]
+    stock_qty = o.stock_quantity if hasattr(o, "stock_quantity") else o.get("stock_quantity")
+    screenshot_path = o.screenshot_path if hasattr(o, "screenshot_path") else o.get("screenshot_path")
+    deal = BestDeal(
+        matched_item=o.title if hasattr(o, "title") else o.get("title", item),
+        store=o.store if hasattr(o, "store") else o["store"],
+        unit_price=unit_price,
+        total_price=round(unit_price * qty, 2),
+        stock=stock_qty if stock_qty is not None else "In Stock",
+        url=o.url if hasattr(o, "url") else o["url"],
+        reasoning=reasoning,
+        screenshot_path=screenshot_path,
+    )
+    artifacts["best_deal"] = deal
+    return deal

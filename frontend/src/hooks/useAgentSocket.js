@@ -1,16 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 
 const INITIAL_STAGES = () => [
-  { id: "intent", step: 1, title: "Understanding Request", status: "pending", detail: "Waiting...", data: null },
-  { id: "search", step: 2, title: "Discovering & Scanning Stores", status: "pending", detail: "Waiting...", data: null },
-  { id: "evaluate", step: 3, title: "Evaluating Best Deal", status: "pending", detail: "Waiting...", data: null },
+  { id: "intent", step: 1, title: "Intent", status: "pending", detail: "Waiting...", data: null },
+  { id: "search", step: 2, title: "Stores", status: "pending", detail: "Waiting...", data: null },
+  { id: "evaluate", step: 3, title: "Best Deal", status: "pending", detail: "Waiting...", data: null },
 ];
 
-export function useAgentSocket() {
+export function useAgentSocket({ onRunComplete } = {}) {
   const [connected, setConnected] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
-  const [messages, setMessages] = useState([]);
+  const [currentRun, setCurrentRun] = useState(null);
   const wsRef = useRef(null);
+  const onCompleteRef = useRef(onRunComplete);
+  onCompleteRef.current = onRunComplete;
 
   useEffect(() => {
     const ws = new WebSocket("ws://localhost:8000/ws");
@@ -25,21 +27,18 @@ export function useAgentSocket() {
     ws.onmessage = (event) => {
       const ev = JSON.parse(event.data);
 
-      setMessages((prev) => {
-        const idx = prev.findLastIndex((m) => m.role === "assistant");
-        if (idx === -1) return prev;
-
-        const updated = [...prev];
-        const current = { ...updated[idx] };
+      setCurrentRun((prev) => {
+        if (!prev) return prev;
+        const next = { ...prev };
 
         if (ev.type === "stage") {
-          current.stages = current.stages.map((s) =>
+          next.stages = next.stages.map((s) =>
             s.id === ev.id
               ? { ...s, status: ev.status, detail: ev.detail, data: ev.data ?? s.data }
               : s
           );
         } else if (ev.type === "stores_discovered") {
-          const nextWorkers = { ...current.workers };
+          const nextWorkers = { ...next.workers };
           for (const store of ev.stores || []) {
             nextWorkers[store.store_id] = {
               store_id: store.store_id,
@@ -48,38 +47,39 @@ export function useAgentSocket() {
               status: "queued",
               success: null,
               title: "",
+              snippet: "",
               price: null,
-              currency: current.currency || "LKR",
+              currency: next.currency || "LKR",
               stock: null,
               product_url: null,
               screenshot_url: null,
               error: null,
             };
           }
-          current.workers = nextWorkers;
+          next.workers = nextWorkers;
         } else if (ev.type === "worker_update") {
-          const existing = current.workers[ev.store_id] || { store_id: ev.store_id };
-          current.workers = {
-            ...current.workers,
+          const existing = next.workers[ev.store_id] || { store_id: ev.store_id };
+          next.workers = {
+            ...next.workers,
             [ev.store_id]: { ...existing, ...ev },
           };
         } else if (ev.type === "log") {
-          current.logs = [...current.logs, ev.text];
+          next.logs = [...next.logs, ev.text];
         } else if (ev.type === "complete") {
-          current.bestDeal = ev.best_deal;
-          current.offers = ev.offers || [];
-          current.currency = ev.currency || "LKR";
-          current.quantity = ev.quantity || 1;
-          current.done = true;
+          next.bestDeal = ev.best_deal;
+          next.offers = ev.offers || [];
+          next.currency = ev.currency || "LKR";
+          next.quantity = ev.quantity || 1;
+          next.done = true;
           setIsRunning(false);
+          onCompleteRef.current?.(next);
         } else if (ev.type === "error") {
-          current.error = ev.message;
-          current.done = true;
+          next.error = ev.message;
+          next.done = true;
           setIsRunning(false);
         }
 
-        updated[idx] = current;
-        return updated;
+        return next;
       });
     };
 
@@ -93,25 +93,31 @@ export function useAgentSocket() {
     }
 
     setIsRunning(true);
-    setMessages((prev) => [
-      ...prev,
-      { role: "user", text },
-      {
-        role: "assistant",
-        stages: INITIAL_STAGES(),
-        workers: {},
-        logs: [],
-        bestDeal: null,
-        offers: [],
-        currency: "LKR",
-        quantity: 1,
-        error: null,
-        done: false,
-      },
-    ]);
+    setCurrentRun({
+      id: Date.now().toString(),
+      query: text,
+      createdAt: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+      stages: INITIAL_STAGES(),
+      workers: {},
+      logs: [],
+      bestDeal: null,
+      offers: [],
+      currency: "LKR",
+      quantity: 1,
+      error: null,
+      done: false,
+    });
 
     wsRef.current.send(JSON.stringify({ type: "start", query: text }));
   };
 
-  return { connected, isRunning, messages, sendQuery };
+  const resetRun = () => {
+    if (!isRunning) setCurrentRun(null);
+  };
+
+  const loadSavedRun = (savedRun) => {
+    if (!isRunning) setCurrentRun(savedRun);
+  };
+
+  return { connected, isRunning, currentRun, sendQuery, resetRun, loadSavedRun };
 }

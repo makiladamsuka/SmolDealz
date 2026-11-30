@@ -212,7 +212,15 @@ def evaluate_offers_fast() -> BestDeal | dict:
     chosen_idx = top_candidates[0]["offer_index"]
     reasoning = f"Cheapest verified in-stock match at {top_candidates[0]['store']}."
 
-    if len(top_candidates) > 1:
+    query_words = [w.lower() for w in re.findall(r"\w+", item) if len(w) > 1]
+    top_title_lower = (top_candidates[0]["title"] or "").lower()
+    accessory_words = ("holder", "bracket", "mount", "case", "cover", "cable")
+    has_unwanted_accessory = any(a in top_title_lower for a in accessory_words) and not any(
+        a in item.lower() for a in accessory_words
+    )
+    strong_deterministic_match = bool(query_words) and all(w in top_title_lower for w in query_words) and not has_unwanted_accessory
+
+    if len(top_candidates) > 1 and not strong_deterministic_match:
         summary_lines = [
             f"- index={c['offer_index']} | {c['currency']} {c['total_price']} | {c['store']} | {c['title']}"
             for c in top_candidates

@@ -15,7 +15,7 @@ from src.state import artifacts, reset_artifacts, set_emitter
 from src.schemas import BestDeal, UserIntent
 from src.agents.intent_agent import parse_intent_fast
 from src.agents.eval_agent import evaluate_offers_fast
-from src.scraper import run_async, scrape_all_stores_async
+from src.scraper import inspect_single_url_async, run_async, scrape_all_stores_async
 
 EmitFn = Callable[[dict[str, Any]], None]
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
@@ -175,6 +175,11 @@ def _run_pipeline(user_input: str, emit: Optional[EmitFn]):
         })
         print(f"\n[3/3] Evaluation ← {len(offers)} offers, need qty={qty}{budget_note}")
         evaluate_offers_fast()
+        best = artifacts.get("best_deal")
+        if isinstance(best, BestDeal) and not best.screenshot_path and best.url:
+            proof = run_async(inspect_single_url_async(product_url=best.url, store_name=best.store))
+            if isinstance(proof, dict) and proof.get("screenshot_path"):
+                best.screenshot_path = proof["screenshot_path"]
         _emit(emit, {
             "type": "stage",
             "step": 3,

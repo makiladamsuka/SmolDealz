@@ -21,8 +21,9 @@ import os
 from pathlib import Path
 import re
 import time
-from urllib.parse import quote_plus, urlparse
+from urllib.parse import quote_plus, urljoin, urlparse
 
+from bs4 import BeautifulSoup
 from duckduckgo_search import DDGS
 import httpx
 from playwright.async_api import Browser, BrowserContext, Page, async_playwright
@@ -68,6 +69,15 @@ _NON_PRODUCT_URL_PATTERNS = (
     "?add-to-cart=",
     "/page/",
 )
+
+# Known JS-heavy SPA domains that require a real browser instead of httpx
+_SPA_STORE_DOMAINS = ("daraz.",)
+
+
+def _is_spa_store(url: str) -> bool:
+    """Return True if the store requires JS rendering (e.g. React/SPA storefronts)."""
+    lower = (url or "").lower()
+    return any(dom in lower for dom in _SPA_STORE_DOMAINS)
 
 
 # =====================================================================
@@ -311,6 +321,30 @@ def ensure_discovered_stores(item: str, region: str = "Sri Lanka", force_refresh
 # 3. CANDIDATE FILTERING & TIERED SEARCH (ASYNC)
 # =====================================================================
 
+def _score_and_rank_candidates(valid_items: list[dict], query: str) -> tuple[list[dict], list[str]]:
+    """Score and rank valid product links by keyword relevance to `query`."""
+    query_words = [w.lower() for w in re.findall(r"\w+", query) if len(w) > 1]
+    query_lower = query.lower()
+    scored_items: list[tuple[int, dict]] = []
+    for item in valid_items:
+        title_lower = item["title"].lower()
+        url_lower = item["url"].lower()
+        matched_words = sum(1 for w in query_words if w in title_lower or w in url_lower)
+        if matched_words > 0:
+            penalty = 0
+            if any(k in title_lower for k in ("lexus", "bumper", "parktronic", "car reverse")) and "car" not in query_lower:
+                penalty += 3
+            if any(k in title_lower for k in ("holder", "bracket", "mount", "case", "cover", "cable")) and not any(
+                k in query_lower for k in ("holder", "bracket", "mount", "case", "cover", "cable")
+            ):
+                penalty += 2
+            bonus = 1 if ("module" in title_lower or "hc-sr04" in title_lower) else 0
+            scored_items.append((matched_words * 10 + bonus - penalty, item))
+
+    scored_items.sort(key=lambda x: x[0], reverse=True)
+    return [item for _, item in scored_items[:6]], query_words
+
+
 async def _verify_and_filter_candidates_async(page: Page, query: str, store_domain: str = "") -> tuple[str, list[dict], str]:
     """Evaluate page signals and return (status, filtered_product_items, feedback)."""
     current_url = page.url
@@ -371,33 +405,12 @@ async def _verify_and_filter_candidates_async(page: Page, query: str, store_doma
     if not valid_items:
         return ("ZERO_RESULTS", [], "No valid product links found on the page.")
 
-    query_words = [w.lower() for w in re.findall(r"\w+", query) if len(w) > 1]
-    scored_items: list[tuple[int, dict]] = []
-    for item in valid_items:
-        title_lower = item["title"].lower()
-        url_lower = item["url"].lower()
-        matched_words = sum(1 for w in query_words if w in title_lower or w in url_lower)
-        if matched_words > 0:
-            penalty = 0
-            # Penalize automotive bumpers/reverse parking kits when searching general electronics sensors
-            if any(k in title_lower for k in ("lexus", "bumper", "parktronic", "car reverse")) and "car" not in query.lower():
-                penalty += 3
-            # Penalize brackets/holders/cases/cables unless explicitly requested
-            if any(k in title_lower for k in ("holder", "bracket", "mount", "case", "cover", "cable")) and not any(
-                k in query.lower() for k in ("holder", "bracket", "mount", "case", "cover", "cable")
-            ):
-                penalty += 2
-            # Slight bonus for standard module/sensor keywords
-            bonus = 1 if ("module" in title_lower or "hc-sr04" in title_lower) else 0
-            scored_items.append((matched_words * 10 + bonus - penalty, item))
-
-    if scored_items:
-        scored_items.sort(key=lambda x: x[0], reverse=True)
-        ranked = [item for _, item in scored_items[:6]]
+    ranked, query_words = _score_and_rank_candidates(valid_items, query)
+    if ranked:
         return (
             "SUCCESS",
             ranked,
-            f"Found {len(scored_items)} relevant products matching {query_words}.",
+            f"Found {len(ranked)} relevant products matching {query_words}.",
         )
 
     return (
@@ -507,6 +520,58 @@ async def _search_tier3_ddg_async(store: DiscoveredStore, search_query: str) -> 
     return await asyncio.to_thread(_run_ddg)
 
 
+async def _search_httpx_async(
+    client: httpx.AsyncClient,
+    store: DiscoveredStore,
+    search_query: str,
+) -> list[dict]:
+    """Tier 0 Fast Path: Search static/WooCommerce stores over HTTP without launching a browser."""
+    if _is_spa_store(store.url):
+        return []
+    domain = urlparse(store.url).netloc.lower().removeprefix("www.")
+    if store.search_url_template and "{query}" in store.search_url_template:
+        target_url = store.search_url_template.replace("{query}", quote_plus(search_query))
+    else:
+        target_url = f"{store.url.rstrip('/')}/?s={quote_plus(search_query)}&post_type=product"
+
+    try:
+        resp = await client.get(target_url, timeout=8.0)
+        if resp.status_code >= 400:
+            return []
+        soup = BeautifulSoup(resp.text, "html.parser")
+        body_lower = soup.get_text(" ", strip=True).lower()
+        for phrase in (
+            "no products found",
+            "no results found",
+            "0 results",
+            "nothing found",
+            "did not match any products",
+            "sorry, but nothing matched",
+            "no products were found",
+        ):
+            if phrase in body_lower:
+                return []
+
+        raw_items: list[dict] = []
+        seen: set[str] = set()
+        for a in soup.select(
+            "a[href*='/product/'], a[href*='/products/'], .product a, .product-card a, "
+            ".woocommerce-loop-product__link, a[href*='/shop/']"
+        ):
+            href = urljoin(str(resp.url), (a.get("href") or "").strip())
+            text = " ".join((a.get_text() or a.get("title") or "").split())
+            if len(text) > 3 and href and href not in seen and _is_valid_product_url(href, domain):
+                seen.add(href)
+                raw_items.append({"title": text, "url": href})
+
+        if not raw_items:
+            return []
+        ranked, _ = _score_and_rank_candidates(raw_items, search_query)
+        return ranked
+    except Exception:
+        return []
+
+
 async def search_store_tiered_async(
     context: BrowserContext,
     store: DiscoveredStore,
@@ -532,41 +597,49 @@ async def search_store_tiered_async(
 # 4. 2-TIER HYBRID EXTRACTION (JSON-LD -> LLM CLEANED-PAGE / VISION)
 # =====================================================================
 
+def _parse_jsonld_scripts(scripts: list[str]) -> tuple[float, str | None, bool | None, str | None]:
+    """Extract (price, currency, in_stock, raw_price_str) from JSON-LD script blocks."""
+    for raw in scripts:
+        try:
+            data = json.loads(raw)
+        except Exception:
+            continue
+        nodes = data if isinstance(data, list) else [data]
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            if "@graph" in node and isinstance(node["@graph"], list):
+                nodes.extend(node["@graph"])
+                continue
+            offers = node.get("offers")
+            if not offers:
+                continue
+            offer_list = offers if isinstance(offers, list) else [offers]
+            for off in offer_list:
+                if not isinstance(off, dict):
+                    continue
+                raw_val = off.get("price") or off.get("lowPrice")
+                if raw_val is not None:
+                    val = clean_numeric_price(raw_val)
+                    if val > 0:
+                        curr = off.get("priceCurrency")
+                        avail = str(off.get("availability") or "").lower()
+                        in_stock = None
+                        if "outofstock" in avail or "soldout" in avail:
+                            in_stock = False
+                        elif "instock" in avail:
+                            in_stock = True
+                        return val, (str(curr).upper() if curr else None), in_stock, str(raw_val)
+    return 0.0, None, None, None
+
+
 async def _extract_structured_price_async(page: Page) -> tuple[float, str | None, bool | None, str | None]:
     """Tier 1 Fast Path: Extract (price, currency, in_stock, raw_price_str) from JSON-LD or meta tags."""
     try:
         scripts = await page.locator("script[type='application/ld+json']").all_inner_texts()
-        for raw in scripts:
-            try:
-                data = json.loads(raw)
-            except Exception:
-                continue
-            nodes = data if isinstance(data, list) else [data]
-            for node in nodes:
-                if not isinstance(node, dict):
-                    continue
-                if "@graph" in node and isinstance(node["@graph"], list):
-                    nodes.extend(node["@graph"])
-                    continue
-                offers = node.get("offers")
-                if not offers:
-                    continue
-                offer_list = offers if isinstance(offers, list) else [offers]
-                for off in offer_list:
-                    if not isinstance(off, dict):
-                        continue
-                    raw_val = off.get("price") or off.get("lowPrice")
-                    if raw_val is not None:
-                        val = clean_numeric_price(raw_val)
-                        if val > 0:
-                            curr = off.get("priceCurrency")
-                            avail = str(off.get("availability") or "").lower()
-                            in_stock = None
-                            if "outofstock" in avail or "soldout" in avail:
-                                in_stock = False
-                            elif "instock" in avail:
-                                in_stock = True
-                            return val, (str(curr).upper() if curr else None), in_stock, str(raw_val)
+        val, curr, in_stock, raw_val = _parse_jsonld_scripts(scripts)
+        if val > 0:
+            return val, curr, in_stock, raw_val
     except Exception:
         pass
 
@@ -899,6 +972,164 @@ async def _capture_annotated_screenshot_async(
 # 6. SINGLE PRODUCT INSPECTION & PARALLEL STORE WORKER POOL
 # =====================================================================
 
+async def _apply_fast_routing(context: BrowserContext) -> None:
+    """Abort heavy non-essential assets (images, fonts, media) when screenshots are not needed."""
+    async def _route_handler(route):
+        if route.request.resource_type in ("image", "media", "font"):
+            await route.abort()
+        else:
+            await route.continue_()
+
+    await context.route("**/*", _route_handler)
+
+
+async def _inspect_product_httpx_async(
+    client: httpx.AsyncClient,
+    product_url: str,
+    store_name: str = "",
+    matched_item: str | None = None,
+) -> dict | None:
+    """Fast 0-token HTTP product page extractor using JSON-LD, meta tags, tables, and scoped CSS."""
+    if _is_spa_store(product_url):
+        return None
+    fallback_curr = default_currency()
+    domain = store_name or urlparse(product_url).netloc.lower().removeprefix("www.")
+    try:
+        resp = await client.get(product_url, timeout=8.0)
+        if resp.status_code >= 400:
+            return None
+        soup = BeautifulSoup(resp.text, "html.parser")
+    except Exception:
+        return None
+
+    h1 = soup.select_one("h1, .product_title, [class*='product-title']")
+    title = " ".join(h1.get_text().split()) if h1 else (soup.title.get_text(strip=True) if soup.title else "Product")
+
+    # 1. JSON-LD
+    ld_scripts = [s.string or s.get_text() for s in soup.select("script[type='application/ld+json']")]
+    numeric_price, struct_curr, struct_stock, price_raw = _parse_jsonld_scripts(ld_scripts)
+    price_source = "json-ld" if numeric_price > 0 else None
+    currency = struct_curr or fallback_curr
+    in_stock = True if struct_stock is None else struct_stock
+
+    # 2. OpenGraph / meta price
+    if numeric_price <= 0:
+        for meta_sel in (
+            "meta[property='product:price:amount']",
+            "meta[property='og:price:amount']",
+            "meta[itemprop='price']",
+        ):
+            m_tag = soup.select_one(meta_sel)
+            if m_tag and m_tag.get("content"):
+                val = clean_numeric_price(m_tag["content"])
+                if val > 0:
+                    numeric_price = val
+                    price_raw = m_tag["content"]
+                    price_source = "json-ld"
+                    c_tag = soup.select_one(
+                        "meta[property='product:price:currency'], meta[property='og:price:currency'], meta[itemprop='priceCurrency']"
+                    )
+                    if c_tag and c_tag.get("content"):
+                        currency = str(c_tag["content"]).upper()
+                    break
+
+    # 3. Strip clutter for table / scoped DOM / text extraction
+    for clutter in soup.select(
+        "script, style, noscript, svg, iframe, header, footer, nav, aside, "
+        ".related, .upsells, .cross-sells, [class*='related'], [class*='recommend'], "
+        "[class*='upsell'], [class*='sidebar'], [class*='footer'], [class*='header'], "
+        "[class*='navbar'], [class*='menu'], [class*='cookie'], [class*='newsletter'], [class*='review']"
+    ):
+        clutter.decompose()
+
+    table_pairs: list[str] = []
+    for tr in soup.select("table tr"):
+        cells = [" ".join(c.get_text().split()) for c in tr.select("th, td")]
+        if len(cells) >= 2 and len(cells[0]) < 40 and len(cells[1]) < 160:
+            table_pairs.append(f"{cells[0]}: {cells[1]}")
+    table_text = " | ".join(table_pairs[:20])
+
+    main_root = soup.select_one(
+        ".product, .entry-summary, .summary, #product, main, [class*='pdp-block'], [class*='product-detail']"
+    ) or soup.body or soup
+    main_text = " ".join(main_root.get_text(" ").split())[:2400]
+
+    # Check table stock & price
+    stock_row_match = re.search(r"(?:^|\|\s*)(?:In\s*Stock|Availability|Stock)\s*:\s*([^|]+)", table_text, re.IGNORECASE)
+    if stock_row_match and struct_stock is None:
+        st_val = stock_row_match.group(1).strip().lower()
+        if any(w in st_val for w in ("no", "out of stock", "sold out", "0")):
+            in_stock = False
+        elif any(w in st_val for w in ("yes", "in stock", "available")):
+            in_stock = True
+
+    if numeric_price <= 0:
+        price_row_match = re.search(r"(?:^|\|\s*)Price\s*:\s*([^|]+)", table_text, re.IGNORECASE)
+        if price_row_match:
+            price_raw = price_row_match.group(1).strip()
+            numeric_price = clean_numeric_price(price_raw)
+            if numeric_price > 0:
+                price_source = "scoped-dom"
+                currency = infer_currency(price_raw)
+
+    if numeric_price <= 0:
+        for sel in (
+            ".summary p.price ins .woocommerce-Price-amount",
+            ".summary p.price .woocommerce-Price-amount",
+            ".entry-summary p.price .woocommerce-Price-amount",
+            ".product-info-price .price",
+            ".product__price",
+        ):
+            el = soup.select_one(sel)
+            if el:
+                txt = el.get_text(strip=True)
+                cand = clean_numeric_price(txt)
+                if cand > 0:
+                    numeric_price = cand
+                    price_raw = txt
+                    price_source = "scoped-dom"
+                    currency = infer_currency(txt)
+                    break
+
+    if numeric_price <= 0:
+        m = re.search(
+            r"(?:Rs\.?|LKR|රු\.?)\s*[\d,]+(?:\.\d+)?|(?:\$|USD|EUR|€|GBP|£)\s*[\d,]+(?:\.\d+)?",
+            main_text,
+            re.IGNORECASE,
+        )
+        if m:
+            price_raw = m.group(0)
+            numeric_price = clean_numeric_price(price_raw)
+            if numeric_price > 0:
+                price_source = "scoped-dom"
+                currency = infer_currency(price_raw)
+
+    if struct_stock is None and not stock_row_match:
+        main_lower = main_text.lower()
+        if "out of stock" in main_lower or "sold out" in main_lower:
+            in_stock = False
+
+    if numeric_price <= 0:
+        return None
+
+    meta_desc = soup.select_one("meta[name='description']")
+    snippet = " ".join((meta_desc.get("content") or "").split())[:250] if meta_desc and meta_desc.get("content") else main_text[:220]
+
+    return {
+        "store": domain,
+        "title": title,
+        "price": numeric_price,
+        "currency": currency,
+        "in_stock": in_stock,
+        "stock_quantity": None,
+        "snippet": snippet,
+        "url": product_url,
+        "matched_item": matched_item,
+        "screenshot_path": None,
+        "price_source": price_source or "scoped-dom",
+    }
+
+
 async def inspect_product_page_async(
     context: BrowserContext,
     product_url: str,
@@ -924,10 +1155,10 @@ async def inspect_product_page_async(
         # Allow SPA dynamic price hydration (Daraz / React storefronts)
         if "daraz." in product_url.lower():
             try:
-                await page.wait_for_selector(".pdp-price, [class*='pdp-price']", timeout=7000)
+                await page.wait_for_selector(".pdp-price, [class*='pdp-price']", timeout=5000)
             except Exception:
                 pass
-        await page.wait_for_timeout(600)
+            await page.wait_for_timeout(400)
 
         page_ctx = await _extract_clean_product_context_async(page)
         title = page_ctx.get("heading") or page_ctx.get("title") or await page.title()
@@ -941,7 +1172,17 @@ async def inspect_product_page_async(
         snippet: str | None = None
         currency = struct_curr or fallback_curr
 
-        # ── Tier 2: Cleaned Page Text -> 1 Structured LLM Call ─────
+        # ── Tier 1b: Deterministic Scoped DOM / Table / Regex (0 LLM tokens) ──
+        if numeric_price <= 0:
+            dom_price, dom_raw, dom_stock = await _extract_scoped_dom_fallback_async(page, page_ctx)
+            if dom_price > 0:
+                numeric_price = dom_price
+                price_raw = dom_raw
+                in_stock = dom_stock
+                price_source = "scoped-dom"
+                currency = infer_currency(dom_raw)
+
+        # ── Tier 2 (Last Resort): Cleaned Page Text -> 1 Structured LLM Call ──
         if numeric_price <= 0:
             llm_data = await asyncio.to_thread(_extract_via_llm_text, product_url, page_ctx, fallback_curr)
             llm_price = clean_numeric_price(llm_data.get("price") or llm_data.get("price_text"))
@@ -975,16 +1216,6 @@ async def inspect_product_page_async(
                     in_stock = vis_data["in_stock"]
                 if vis_data.get("snippet"):
                     snippet = str(vis_data["snippet"]).strip()[:250]
-
-        # ── Deterministic Scoped Fallback (if LLM rate-limited) ────
-        if numeric_price <= 0:
-            dom_price, dom_raw, dom_stock = await _extract_scoped_dom_fallback_async(page, page_ctx)
-            if dom_price > 0:
-                numeric_price = dom_price
-                price_raw = dom_raw
-                in_stock = dom_stock
-                price_source = "scoped-dom"
-                currency = infer_currency(dom_raw)
 
         # Refine stock status from explicit table or main product text when JSON-LD didn't specify
         if struct_stock is None and price_source in ("json-ld", "scoped-dom"):
@@ -1081,22 +1312,33 @@ def _to_screenshot_url(screenshot_path: str | None) -> str | None:
 
 
 async def _scrape_single_store_worker_async(
-    browser: Browser,
+    get_browser,
+    http_client: httpx.AsyncClient,
     semaphore: asyncio.Semaphore,
     store: DiscoveredStore,
     search_query: str,
     max_products: int = MAX_PRODUCTS_PER_STORE,
+    capture_screenshots: bool = True,
 ) -> dict:
-    """Isolated async worker for one store: runs tiered search -> inspects top candidates -> saves offers."""
+    """Isolated async worker for one store: HTTP fast-path first, lazy Playwright fallback for SPAs."""
     async with semaphore:
-        context = await browser.new_context(
-            user_agent=_USER_AGENT,
-            viewport={"width": 1280, "height": 860},
-        )
+        context: BrowserContext | None = None
         store_domain = urlparse(store.url).netloc.lower().removeprefix("www.")
         store_id = store_domain or store.name.lower()
         inspected_offers = []
         in_stock_count = 0
+
+        async def _ensure_context() -> BrowserContext:
+            nonlocal context
+            if context is None:
+                browser = await get_browser()
+                context = await browser.new_context(
+                    user_agent=_USER_AGENT,
+                    viewport={"width": 1280, "height": 860},
+                )
+                if not capture_screenshots:
+                    await _apply_fast_routing(context)
+            return context
 
         emit_event({
             "type": "worker_update",
@@ -1107,7 +1349,14 @@ async def _scrape_single_store_worker_async(
         })
 
         try:
-            tier_used, candidates = await search_store_tiered_async(context, store, search_query)
+            # Tier 0: Fast parallel HTTP search for static/WooCommerce stores
+            candidates = await _search_httpx_async(http_client, store, search_query)
+            tier_used = "Tier 0 (HTTP Fast)" if candidates else "NONE"
+
+            if not candidates:
+                ctx = await _ensure_context()
+                tier_used, candidates = await search_store_tiered_async(ctx, store, search_query)
+
             if not candidates:
                 emit_event({
                     "type": "worker_update",
@@ -1126,13 +1375,23 @@ async def _scrape_single_store_worker_async(
                 })
 
             for cand in candidates[: max(max_products * 2, 4)]:
-                details = await inspect_product_page_async(
-                    context=context,
-                    product_url=cand["url"],
-                    store_name=store_domain,
-                    matched_item=search_query,
-                    capture_screenshot=True,
-                )
+                details = None
+                if not capture_screenshots:
+                    details = await _inspect_product_httpx_async(
+                        client=http_client,
+                        product_url=cand["url"],
+                        store_name=store_domain,
+                        matched_item=search_query,
+                    )
+                if details is None:
+                    ctx = await _ensure_context()
+                    details = await inspect_product_page_async(
+                        context=ctx,
+                        product_url=cand["url"],
+                        store_name=store_domain,
+                        matched_item=search_query,
+                        capture_screenshot=capture_screenshots,
+                    )
                 saved = upsert_offer_to_blackboard(details)
                 if saved is not None:
                     inspected_offers.append(saved.model_dump())
@@ -1142,6 +1401,7 @@ async def _scrape_single_store_worker_async(
                         "status": "done" if saved.in_stock else "extracting",
                         "success": bool(saved.in_stock),
                         "title": saved.title,
+                        "snippet": saved.snippet or "",
                         "price": saved.price,
                         "currency": saved.currency,
                         "stock": "In Stock" if saved.in_stock else "Out of Stock",
@@ -1188,7 +1448,8 @@ async def _scrape_single_store_worker_async(
                 "error": f"{type(e).__name__}: {e}",
             }
         finally:
-            await context.close()
+            if context is not None:
+                await context.close()
 
 
 async def scrape_all_stores_async(
@@ -1196,8 +1457,9 @@ async def scrape_all_stores_async(
     region: str = "Sri Lanka",
     force_refresh_stores: bool = False,
     max_products_per_store: int = MAX_PRODUCTS_PER_STORE,
+    capture_screenshots: bool = True,
 ) -> dict:
-    """Discover/reuse stores and scrape them concurrently using an async Playwright worker pool."""
+    """Discover/reuse stores and scrape them concurrently using HTTP fast-path + lazy async Playwright pool."""
     t0 = time.perf_counter()
     stores = await asyncio.to_thread(ensure_discovered_stores, item, region, force_refresh_stores)
 
@@ -1213,23 +1475,42 @@ async def scrape_all_stores_async(
         ],
     })
 
-    async with async_playwright() as pw:
-        browser = await pw.chromium.launch(headless=True)
-        semaphore = asyncio.Semaphore(MAX_CONCURRENT_STORES)
-        try:
+    semaphore = asyncio.Semaphore(MAX_CONCURRENT_STORES)
+    browser_lock = asyncio.Lock()
+    pw_ctx = None
+    browser_inst: Browser | None = None
+
+    async def _get_browser() -> Browser:
+        nonlocal pw_ctx, browser_inst
+        async with browser_lock:
+            if browser_inst is None:
+                pw_ctx = await async_playwright().start()
+                browser_inst = await pw_ctx.chromium.launch(headless=True)
+            return browser_inst
+
+    try:
+        async with httpx.AsyncClient(
+            headers={"User-Agent": _USER_AGENT},
+            follow_redirects=True,
+        ) as http_client:
             tasks = [
                 _scrape_single_store_worker_async(
-                    browser=browser,
+                    get_browser=_get_browser,
+                    http_client=http_client,
                     semaphore=semaphore,
                     store=store,
                     search_query=item,
                     max_products=max_products_per_store,
+                    capture_screenshots=capture_screenshots,
                 )
                 for store in stores
             ]
             store_reports = await asyncio.gather(*tasks)
-        finally:
-            await browser.close()
+    finally:
+        if browser_inst is not None:
+            await browser_inst.close()
+        if pw_ctx is not None:
+            await pw_ctx.stop()
 
     elapsed = round(time.perf_counter() - t0, 2)
     return {

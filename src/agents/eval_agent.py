@@ -7,7 +7,7 @@ import re
 from pydantic import ValidationError
 from smolagents import ToolCallingAgent, tool
 
-from src.agents.model import model
+from src.agents.model import call_llm, model
 from src.schemas import BestDeal, UserIntent
 from src.state import artifacts
 
@@ -232,7 +232,7 @@ def evaluate_offers_fast() -> BestDeal | dict:
             'Return ONLY JSON: {"offer_index": int, "reasoning": str}'
         )
         try:
-            response = model([{"role": "user", "content": prompt}])
+            response = call_llm([{"role": "user", "content": prompt}])
             raw = response.content.strip()
             clean = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.MULTILINE).strip()
             start = clean.find("{")

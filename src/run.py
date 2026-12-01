@@ -12,7 +12,8 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from src.state import artifacts, reset_artifacts, set_emitter
-from src.schemas import BestDeal, UserIntent
+from src.schemas import BestDeal, DiscoveredStore, UserIntent
+from src.agents.model import set_llm_override
 from src.agents.intent_agent import parse_intent_fast
 from src.agents.eval_agent import evaluate_offers_fast
 from src.scraper import inspect_single_url_async, run_async, scrape_all_stores_async
@@ -73,9 +74,27 @@ def _emit(emit: Optional[EmitFn], event: dict[str, Any]) -> None:
         emit(event)
 
 
-def run(user_input: str, emit: Optional[EmitFn] = None):
+def run(
+    user_input: str,
+    emit: Optional[EmitFn] = None,
+    selected_stores: Optional[list[dict[str, Any]]] = None,
+    api_key: Optional[str] = None,
+    model_id: Optional[str] = None,
+):
     reset_artifacts()
     set_emitter(emit)
+    set_llm_override(api_key=api_key, model_id=model_id)
+
+    if selected_stores:
+        artifacts["stores"] = [
+            DiscoveredStore(
+                name=s.get("name") or s.get("store_id") or "Store",
+                url=s.get("base_url") or s.get("url") or "",
+                reason="Selected by user",
+            )
+            for s in selected_stores
+            if (s.get("base_url") or s.get("url"))
+        ]
 
     tee = _StreamTee(sys.stdout, emit) if emit is not None else None
     cm = contextlib.redirect_stdout(tee) if tee is not None else contextlib.nullcontext()
@@ -84,6 +103,7 @@ def run(user_input: str, emit: Optional[EmitFn] = None):
         with cm:
             return _run_pipeline(user_input, emit)
     finally:
+        set_llm_override(None, None)
         set_emitter(None)
 
 

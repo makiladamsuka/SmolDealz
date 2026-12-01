@@ -6,7 +6,7 @@ import json
 import os
 import re
 from typing import Callable
-from src.agents.model import model
+from src.agents.model import call_llm, model
 from src.state import artifacts
 from src.schemas import UserIntent
 from smolagents import tool, ToolCallingAgent
@@ -136,7 +136,7 @@ def parse_intent_fast(user_input: str) -> UserIntent:
         f"Query: {user_input}"
     )
     try:
-        response = model([{"role": "user", "content": prompt}])
+        response = call_llm([{"role": "user", "content": prompt}])
         raw = response.content.strip()
         clean = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.MULTILINE).strip()
         start = clean.find("{")

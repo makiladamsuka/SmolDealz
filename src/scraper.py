@@ -29,7 +29,7 @@ import httpx
 from playwright.async_api import Browser, BrowserContext, Page, async_playwright
 from playwright_stealth import Stealth
 
-from src.agents.model import model
+from src.agents.model import call_llm
 from src.schemas import DiscoveredStore, ProductOffer
 from src.state import artifacts, emit_event
 from src.stores import get_seed_stores, save_discovered_store
@@ -162,7 +162,7 @@ Rules:
 3. Return ONLY a valid JSON list of objects with keys: "name", "url", "search_url_template", "reason".
 """
     try:
-        response = model([{"role": "user", "content": prompt}])
+        response = call_llm([{"role": "user", "content": prompt}])
         content = response.content.strip()
         clean = re.sub(r"^```(?:json)?\s*", "", content, flags=re.MULTILINE)
         clean = re.sub(r"\s*```$", "", clean, flags=re.MULTILINE).strip()
@@ -745,7 +745,7 @@ Return ONLY a valid JSON object (no markdown fences) with these exact keys:
   "snippet": "<1-2 sentence product summary or specs>"
 }}"""
     try:
-        response = model([{"role": "user", "content": prompt}])
+        response = call_llm([{"role": "user", "content": prompt}])
         content = (response.content or "").strip()
         clean = re.sub(r"^```(?:json)?\s*", "", content, flags=re.MULTILINE)
         clean = re.sub(r"\s*```$", "", clean, flags=re.MULTILINE).strip()
@@ -769,7 +769,7 @@ def _extract_via_llm_vision(url: str, screenshot_bytes: bytes, fallback_currency
         'Return ONLY JSON: {"title": str, "price": float, "price_text": str, "currency": str, "in_stock": bool, "stock_quantity": int|null, "snippet": str}'
     )
     try:
-        response = model([
+        response = call_llm([
             {
                 "role": "user",
                 "content": [

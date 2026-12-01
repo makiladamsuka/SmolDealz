@@ -55,6 +55,10 @@ async def websocket_endpoint(websocket: WebSocket):
                 await websocket.send_json({"type": "error", "message": "Query cannot be empty."})
                 continue
 
+            selected_stores = msg.get("selected_stores")
+            api_key = msg.get("api_key")
+            model_id = msg.get("model_id")
+
             # Per-run queue bridging the sync pipeline thread -> async WebSocket
             queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
 
@@ -64,7 +68,13 @@ async def websocket_endpoint(websocket: WebSocket):
             def run_pipeline_sync() -> None:
                 set_clarification_mode(interactive=False)
                 try:
-                    run(query, emit=emit)
+                    run(
+                        query,
+                        emit=emit,
+                        selected_stores=selected_stores,
+                        api_key=api_key,
+                        model_id=model_id,
+                    )
                 except Exception as exc:
                     emit({"type": "error", "message": str(exc)})
                 finally:

@@ -7,18 +7,21 @@ Run from project root:
 import asyncio
 import json
 import os
-from typing import Any
+from typing import Any, Callable
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from src.agents.intent_agent import set_clarification_mode
+from src.agents.model import set_llm_override
 from src.run import run
+from src.scraper import discover_stores_with_details_async, run_async
+from src.state import set_emitter
 
 app = FastAPI(title="SmolDealz API")
 
-# Serve Playwright proof screenshots over HTTP at /screenshots/<filename>.png
+# Serve Playwright proof & store screenshots over HTTP at /screenshots/<filename>.png
 os.makedirs("data/screenshots", exist_ok=True)
 app.mount("/screenshots", StaticFiles(directory="data/screenshots"), name="screenshots")
 
@@ -37,6 +40,37 @@ def health():
     return {"status": "ok"}
 
 
+async def _stream_thread_job(
+    websocket: WebSocket,
+    loop: asyncio.AbstractEventLoop,
+    job_fn: Callable[[Callable[[dict[str, Any]], None]], None],
+) -> None:
+    """Run a blocking/threaded job and stream its emitted JSON events to the WebSocket."""
+    queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+
+    def emit(event: dict[str, Any]) -> None:
+        loop.call_soon_threadsafe(queue.put_nowait, event)
+
+    def runner() -> None:
+        try:
+            job_fn(emit)
+        except Exception as exc:
+            emit({"type": "error", "message": str(exc)})
+        finally:
+            # Sentinel telling the sender loop this job is finished
+            loop.call_soon_threadsafe(queue.put_nowait, None)
+
+    worker = asyncio.create_task(asyncio.to_thread(runner))
+
+    while True:
+        event = await queue.get()
+        if event is None:
+            break
+        await websocket.send_json(event)
+
+    await worker
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
@@ -46,53 +80,52 @@ async def websocket_endpoint(websocket: WebSocket):
         while True:
             raw = await websocket.receive_text()
             msg = json.loads(raw)
-
-            if msg.get("type") != "start":
-                continue
-
+            msg_type = msg.get("type")
             query = msg.get("query", "").strip()
-            if not query:
-                await websocket.send_json({"type": "error", "message": "Query cannot be empty."})
-                continue
 
-            selected_stores = msg.get("selected_stores")
-            api_key = msg.get("api_key")
-            model_id = msg.get("model_id")
+            if msg_type == "start":
+                if not query:
+                    await websocket.send_json({"type": "error", "message": "Query cannot be empty."})
+                    continue
 
-            # Per-run queue bridging the sync pipeline thread -> async WebSocket
-            queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+                selected_stores = msg.get("selected_stores")
+                api_key = msg.get("api_key")
+                model_id = msg.get("model_id")
 
-            def emit(event: dict[str, Any]) -> None:
-                loop.call_soon_threadsafe(queue.put_nowait, event)
+                def run_deal_job(emit: Callable[[dict[str, Any]], None]) -> None:
+                    set_clarification_mode(interactive=False)
+                    try:
+                        run(
+                            query,
+                            emit=emit,
+                            selected_stores=selected_stores,
+                            api_key=api_key,
+                            model_id=model_id,
+                        )
+                    finally:
+                        set_clarification_mode(interactive=True)
 
-            def run_pipeline_sync() -> None:
-                set_clarification_mode(interactive=False)
-                try:
-                    run(
-                        query,
-                        emit=emit,
-                        selected_stores=selected_stores,
-                        api_key=api_key,
-                        model_id=model_id,
-                    )
-                except Exception as exc:
-                    emit({"type": "error", "message": str(exc)})
-                finally:
-                    set_clarification_mode(interactive=True)
-                    # Sentinel telling the sender loop this run is finished
-                    loop.call_soon_threadsafe(queue.put_nowait, None)
+                await _stream_thread_job(websocket, loop, run_deal_job)
 
-            # Start blocking smolagents pipeline in a worker thread
-            worker = asyncio.create_task(asyncio.to_thread(run_pipeline_sync))
+            elif msg_type == "discover_stores":
+                if not query:
+                    await websocket.send_json({"type": "error", "message": "Store query cannot be empty."})
+                    continue
 
-            # Stream queued events to React as they arrive
-            while True:
-                event = await queue.get()
-                if event is None:
-                    break
-                await websocket.send_json(event)
+                region = (msg.get("region") or "Sri Lanka").strip()
+                api_key = msg.get("api_key")
+                model_id = msg.get("model_id")
 
-            await worker
+                def run_discovery_job(emit: Callable[[dict[str, Any]], None]) -> None:
+                    set_emitter(emit)
+                    set_llm_override(api_key=api_key, model_id=model_id)
+                    try:
+                        run_async(discover_stores_with_details_async(query=query, region=region))
+                    finally:
+                        set_llm_override(None, None)
+                        set_emitter(None)
+
+                await _stream_thread_job(websocket, loop, run_discovery_job)
 
     except WebSocketDisconnect:
         pass

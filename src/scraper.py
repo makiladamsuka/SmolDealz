@@ -1543,6 +1543,194 @@ async def inspect_single_url_async(product_url: str, store_name: str = "") -> di
             await browser.close()
 
 
+async def _extract_store_contact_info_async(
+    browser: Browser,
+    semaphore: asyncio.Semaphore,
+    store: dict,
+) -> dict:
+    """Visit a store homepage (+ contact link if present) to extract address, phone, email, and screenshot."""
+    name = store.get("name") or "Store"
+    base_url = (store.get("url") or store.get("base_url") or "").strip()
+    domain = urlparse(base_url).netloc.lower().removeprefix("www.")
+    store_id = domain or _slugify(name)
+
+    async with semaphore:
+        context = await browser.new_context(
+            user_agent=_USER_AGENT,
+            viewport={"width": 1280, "height": 860},
+        )
+        page = await context.new_page()
+        await _STEALTH.apply_stealth_async(page)
+        try:
+            await page.goto(base_url, wait_until="domcontentloaded", timeout=15000)
+            await page.wait_for_timeout(800)
+
+            _SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
+            shot_path = _SCREENSHOT_DIR / f"store_{_slugify(store_id)}.png"
+            await page.screenshot(path=str(shot_path))
+            screenshot_url = _to_screenshot_url(str(shot_path))
+
+            info = await page.evaluate("""() => {
+                const tels = [...document.querySelectorAll('a[href^="tel:"]')].map(a => a.getAttribute('href').replace('tel:', '').trim());
+                const mails = [...document.querySelectorAll('a[href^="mailto:"]')].map(a => a.getAttribute('href').replace('mailto:', '').split('?')[0].trim());
+                const contactLink = [...document.querySelectorAll('a[href]')].find(a => /contact/i.test(a.textContent || '') || /contact/i.test(a.getAttribute('href') || ''));
+                const footerText = (document.querySelector('footer')?.innerText || '').slice(0, 1200);
+                const bodyText = (document.body?.innerText || '').slice(0, 1200);
+                return {
+                    tels: [...new Set(tels)].filter(Boolean),
+                    mails: [...new Set(mails)].filter(Boolean),
+                    contactHref: contactLink ? contactLink.href : null,
+                    text: (footerText + "\\n" + bodyText).slice(0, 2000),
+                };
+            }""")
+
+            contact_text = info.get("text") or ""
+            tels = info.get("tels") or []
+            mails = info.get("mails") or []
+
+            # Visit /contact page briefly if phone or email wasn't on the homepage
+            if (not tels or not mails) and info.get("contactHref"):
+                try:
+                    await page.goto(info["contactHref"], wait_until="domcontentloaded", timeout=10000)
+                    await page.wait_for_timeout(500)
+                    c_info = await page.evaluate("""() => {
+                        const tels = [...document.querySelectorAll('a[href^="tel:"]')].map(a => a.getAttribute('href').replace('tel:', '').trim());
+                        const mails = [...document.querySelectorAll('a[href^="mailto:"]')].map(a => a.getAttribute('href').replace('mailto:', '').split('?')[0].trim());
+                        return {
+                            tels: [...new Set(tels)].filter(Boolean),
+                            mails: [...new Set(mails)].filter(Boolean),
+                            text: (document.body?.innerText || '').slice(0, 1800),
+                        };
+                    }""")
+                    tels = list(dict.fromkeys(tels + (c_info.get("tels") or [])))
+                    mails = list(dict.fromkeys(mails + (c_info.get("mails") or [])))
+                    contact_text = (c_info.get("text") or "") + "\n" + contact_text
+                except Exception:
+                    pass
+
+            address = None
+            phone = tels[0] if tels else None
+            email = mails[0] if mails else None
+            summary = store.get("reason") or ""
+
+            # 1 compact LLM call to extract clean physical address/phone/email/summary
+            try:
+                prompt = (
+                    f"Extract store contact details for '{name}' ({base_url}) from this text.\n"
+                    'Return ONLY JSON: {"address": str|null, "phone": str|null, "email": str|null, "summary": str}\n'
+                    f"Known phones: {tels[:3]} | Known emails: {mails[:3]}\n"
+                    f"Text:\n{contact_text[:1800]}"
+                )
+                resp = call_llm([{"role": "user", "content": prompt}])
+                raw = resp.content.strip()
+                clean = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.MULTILINE).strip()
+                start = clean.find("{")
+                parsed, _ = json.JSONDecoder().raw_decode(clean[start:] if start != -1 else clean)
+                address = parsed.get("address") or address
+                phone = parsed.get("phone") or phone
+                email = parsed.get("email") or email
+                summary = parsed.get("summary") or summary
+            except Exception:
+                pass
+
+            payload = {
+                "type": "store_details",
+                "store_id": store_id,
+                "name": name,
+                "base_url": base_url,
+                "reason": store.get("reason") or "",
+                "address": address,
+                "phone": phone,
+                "email": email,
+                "summary": summary,
+                "screenshot_url": screenshot_url,
+                "reachable": True,
+                "status": "done",
+            }
+            emit_event(payload)
+            return payload
+        except Exception as exc:
+            payload = {
+                "type": "store_details",
+                "store_id": store_id,
+                "name": name,
+                "base_url": base_url,
+                "reason": store.get("reason") or "",
+                "address": None,
+                "phone": None,
+                "email": None,
+                "summary": f"Could not reach site ({type(exc).__name__})",
+                "screenshot_url": None,
+                "reachable": False,
+                "status": "failed",
+            }
+            emit_event(payload)
+            return payload
+        finally:
+            await context.close()
+
+
+async def discover_stores_with_details_async(
+    query: str,
+    region: str = "Sri Lanka",
+    max_stores: int = 6,
+) -> list[dict]:
+    """Discover top stores for a query and scrape their contact info + homepage screenshots in parallel."""
+    llm_stores, search_stores = await asyncio.gather(
+        asyncio.to_thread(_discover_stores_via_llm, query, region, max_stores),
+        asyncio.to_thread(_discover_stores_via_search, query, region, max_stores),
+    )
+
+    deduped = []
+    seen = set()
+    for s in llm_stores + search_stores:
+        url = (s.get("url") or "").strip()
+        if not url:
+            continue
+        domain = urlparse(url).netloc.lower().removeprefix("www.")
+        if domain and domain not in seen:
+            seen.add(domain)
+            deduped.append({
+                "store_id": domain,
+                "name": s.get("name") or domain,
+                "url": url,
+                "reason": s.get("reason") or "",
+            })
+        if len(deduped) >= max_stores:
+            break
+
+    emit_event({
+        "type": "stores_discovery_list",
+        "stores": [
+            {
+                "store_id": s["store_id"],
+                "name": s["name"],
+                "base_url": s["url"],
+                "reason": s["reason"],
+                "status": "scanning",
+            }
+            for s in deduped
+        ],
+    })
+
+    if not deduped:
+        emit_event({"type": "store_discovery_complete", "stores": []})
+        return []
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=True)
+        semaphore = asyncio.Semaphore(MAX_CONCURRENT_STORES)
+        try:
+            results = await asyncio.gather(
+                *[_extract_store_contact_info_async(browser, semaphore, s) for s in deduped]
+            )
+        finally:
+            await browser.close()
+
+    emit_event({"type": "store_discovery_complete", "stores": results})
+    return results
+
+
 def run_async(coro):
     """Run an async coroutine safely from synchronous code (even if an event loop exists)."""
     try:

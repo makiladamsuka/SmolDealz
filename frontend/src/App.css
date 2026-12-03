@@ -907,3 +907,259 @@ body {
   color: var(--text-muted);
   margin-top: 2px;
 }
+
+
+/* ── Centered Hero Chat Bar & Active Store Chips ──────────── */
+.left-col.centered-mode {
+  justify-content: center;
+}
+
+.center-hero {
+  width: 100%;
+  max-width: 680px;
+  margin: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.center-hero h1 {
+  margin: 0;
+  font-size: 30px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--charcoal);
+}
+
+.center-hero h1 strong {
+  font-weight: 700;
+}
+
+.center-input-wrap {
+  width: 100%;
+}
+
+.conn-pill {
+  padding: 8px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  display: grid;
+  place-items: center;
+}
+
+.conn-pill .conn-dot {
+  position: static;
+  width: 8px;
+  height: 8px;
+}
+
+.active-stores-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.stores-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.store-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--lime);
+  color: var(--charcoal);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.store-chip button {
+  border: none;
+  background: transparent;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  color: var(--charcoal);
+}
+
+/* ── Store Find View ──────────────────────────────────────── */
+.stores-top-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.add-url-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.add-url-form input {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  font-family: inherit;
+  font-size: 12.5px;
+  width: 180px;
+  outline: none;
+}
+
+.discovered-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.store-row-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.store-row-card.selected {
+  border: 2px solid var(--lime);
+}
+
+.store-row-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--charcoal);
+}
+
+.store-row-url {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.store-row-meta {
+  font-size: 12px;
+  color: var(--text-subtle);
+  margin-top: 2px;
+}
+
+.pin-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: #fafafa;
+  color: var(--charcoal);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.pin-btn.pinned {
+  background: var(--lime);
+  border-color: var(--lime);
+}
+
+.store-contact-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: #fafafa;
+  border: 1px solid var(--border);
+}
+
+.contact-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--charcoal);
+}
+
+/* ── Settings View ────────────────────────────────────────── */
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 18px;
+}
+
+.settings-card {
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settings-card h3 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.field-label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.field-input {
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--charcoal);
+  background: var(--surface);
+}
+
+.password-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.settings-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.status-chip {
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.status-chip.online {
+  background: #dcfce7;
+  color: #15803d;
+}
+
+.status-chip.offline {
+  background: #fee2e2;
+  color: #b91c1c;
+}

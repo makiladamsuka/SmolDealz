@@ -10,6 +10,10 @@ export function useAgentSocket({ onRunComplete } = {}) {
   const [connected, setConnected] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
   const [currentRun, setCurrentRun] = useState(null);
+
+  const [isDiscoveringStores, setIsDiscoveringStores] = useState(false);
+  const [discoveredStores, setDiscoveredStores] = useState([]);
+
   const wsRef = useRef(null);
   const onCompleteRef = useRef(onRunComplete);
   onCompleteRef.current = onRunComplete;
@@ -22,11 +26,33 @@ export function useAgentSocket({ onRunComplete } = {}) {
     ws.onclose = () => {
       setConnected(false);
       setIsRunning(false);
+      setIsDiscoveringStores(false);
     };
 
     ws.onmessage = (event) => {
       const ev = JSON.parse(event.data);
 
+      // Store Discovery events
+      if (ev.type === "stores_discovery_list") {
+        setDiscoveredStores(ev.stores || []);
+        return;
+      }
+      if (ev.type === "store_details") {
+        setDiscoveredStores((prev) => {
+          const idx = prev.findIndex((s) => s.store_id === ev.store_id);
+          if (idx === -1) return [...prev, ev];
+          const next = [...prev];
+          next[idx] = { ...next[idx], ...ev };
+          return next;
+        });
+        return;
+      }
+      if (ev.type === "store_discovery_complete") {
+        setIsDiscoveringStores(false);
+        return;
+      }
+
+      // Deal Finder run events
       setCurrentRun((prev) => {
         if (!prev) return prev;
         const next = { ...prev };
@@ -77,6 +103,7 @@ export function useAgentSocket({ onRunComplete } = {}) {
           next.error = ev.message;
           next.done = true;
           setIsRunning(false);
+          setIsDiscoveringStores(false);
         }
 
         return next;
@@ -86,7 +113,7 @@ export function useAgentSocket({ onRunComplete } = {}) {
     return () => ws.close();
   }, []);
 
-  const sendQuery = (query) => {
+  const sendQuery = (query, { selectedStores = [], apiKey = "", modelId = "" } = {}) => {
     const text = query.trim();
     if (!text || isRunning || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
       return;
@@ -108,7 +135,35 @@ export function useAgentSocket({ onRunComplete } = {}) {
       done: false,
     });
 
-    wsRef.current.send(JSON.stringify({ type: "start", query: text }));
+    wsRef.current.send(
+      JSON.stringify({
+        type: "start",
+        query: text,
+        selected_stores: selectedStores.length > 0 ? selectedStores : null,
+        api_key: apiKey || null,
+        model_id: modelId || null,
+      })
+    );
+  };
+
+  const discoverStores = (query, { region = "Sri Lanka", apiKey = "", modelId = "" } = {}) => {
+    const text = query.trim();
+    if (!text || isDiscoveringStores || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+      return;
+    }
+
+    setIsDiscoveringStores(true);
+    setDiscoveredStores([]);
+
+    wsRef.current.send(
+      JSON.stringify({
+        type: "discover_stores",
+        query: text,
+        region,
+        api_key: apiKey || null,
+        model_id: modelId || null,
+      })
+    );
   };
 
   const resetRun = () => {
@@ -119,5 +174,15 @@ export function useAgentSocket({ onRunComplete } = {}) {
     if (!isRunning) setCurrentRun(savedRun);
   };
 
-  return { connected, isRunning, currentRun, sendQuery, resetRun, loadSavedRun };
+  return {
+    connected,
+    isRunning,
+    currentRun,
+    sendQuery,
+    resetRun,
+    loadSavedRun,
+    isDiscoveringStores,
+    discoveredStores,
+    discoverStores,
+  };
 }

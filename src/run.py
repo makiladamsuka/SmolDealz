@@ -80,6 +80,8 @@ def run(
     selected_stores: Optional[list[dict[str, Any]]] = None,
     api_key: Optional[str] = None,
     model_id: Optional[str] = None,
+    previous_intent: Optional[dict[str, Any]] = None,
+    session_offers: Optional[list[dict[str, Any]]] = None,
 ):
     reset_artifacts()
     set_emitter(emit)
@@ -101,13 +103,23 @@ def run(
 
     try:
         with cm:
-            return _run_pipeline(user_input, emit)
+            return _run_pipeline(
+                user_input,
+                emit,
+                previous_intent=previous_intent,
+                session_offers=session_offers,
+            )
     finally:
         set_llm_override(None, None)
         set_emitter(None)
 
 
-def _run_pipeline(user_input: str, emit: Optional[EmitFn]):
+def _run_pipeline(
+    user_input: str,
+    emit: Optional[EmitFn],
+    previous_intent: Optional[dict[str, Any]] = None,
+    session_offers: Optional[list[dict[str, Any]]] = None,
+):
     print("\n" + "=" * 55)
     print("🤖  SmolDealz Pipeline")
     print("=" * 55)
@@ -121,7 +133,31 @@ def _run_pipeline(user_input: str, emit: Optional[EmitFn]):
         "detail": f"Understanding request: '{user_input}'",
     })
     print(f"\n[1/3] IntentFinder ← '{user_input}'")
-    intent = parse_intent_fast(user_input)
+    intent, chat_reply = parse_intent_fast(
+        user_input,
+        previous_intent=previous_intent,
+        session_offers=session_offers,
+    )
+
+    if intent is None:
+        print(f"      💬 chat_reply = {chat_reply}")
+        _emit(emit, {
+            "type": "stage",
+            "step": 1,
+            "id": "intent",
+            "status": "done",
+            "detail": chat_reply,
+        })
+        _emit(emit, {
+            "type": "complete",
+            "best_deal": None,
+            "offers": [],
+            "reply": chat_reply,
+            "currency": "LKR",
+            "quantity": 1,
+        })
+        return artifacts
+
     print(f"      ✅ intent = {intent}")
 
     item = intent.item

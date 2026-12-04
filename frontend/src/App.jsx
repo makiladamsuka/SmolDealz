@@ -72,6 +72,7 @@ export default function App() {
   const {
     connected,
     isRunning,
+    turns,
     currentRun,
     sendQuery,
     resetRun,
@@ -165,7 +166,7 @@ export default function App() {
   const isStoreMode = activePage === "stores";
   const isEmptyCenter = isStoreMode
     ? discoveredStores.length === 0 && !isDiscoveringStores
-    : !currentRun;
+    : turns.length === 0;
   const busy = isStoreMode ? isDiscoveringStores : isRunning;
 
   const handleSubmit = (e) => {
@@ -453,42 +454,63 @@ export default function App() {
               ) : (
                 <>
                   <div className="left-scroll">
-                    <div className="stage-pills">
-                      {currentRun.stages.map((s) => (
-                        <span key={s.id} className={`stage-pill ${s.status}`}>
-                          {s.status === "done" ? "✓" : s.status === "running" ? "●" : s.step}{" "}
-                          {s.title}
-                        </span>
-                      ))}
-                    </div>
+                    {turns.map((turn, tIdx) => {
+                      const turnStage = turn.stages?.find((s) => s.status === "running");
+                      const hasWorkers = Object.keys(turn.workers || {}).length > 0;
+                      const isChatOnly = Boolean(turn.reply && !hasWorkers);
+                      return (
+                        <div key={turn.id || tIdx} className="chat-turn">
+                          <div className="turn-user-row">
+                            <div className="turn-user-bubble">{turn.query}</div>
+                          </div>
 
-                    <ParallelColumns
-                      workers={currentRun.workers}
-                      selectedId={selectedWorkerId || selectedOffer?.store_id}
-                      onSelectWorker={(w) => setSelectedWorkerId(w.store_id)}
-                    />
+                          {!isChatOnly && (
+                            <>
+                              <div className="stage-pills">
+                                {turn.stages.map((s) => (
+                                  <span key={s.id} className={`stage-pill ${s.status}`}>
+                                    {s.status === "done" ? "✓" : s.status === "running" ? "●" : s.step}{" "}
+                                    {s.title}
+                                  </span>
+                                ))}
+                              </div>
 
-                    {showLogs && <TerminalLogs logs={currentRun.logs} />}
+                              <ParallelColumns
+                                workers={turn.workers}
+                                selectedId={selectedWorkerId || selectedOffer?.store_id}
+                                onSelectWorker={(w) => setSelectedWorkerId(w.store_id)}
+                              />
+                            </>
+                          )}
 
-                    <div className="bot-status-row">
-                      <div className="bot-status-text">
-                        {currentRun.error ? (
-                          <span className="err-text">{currentRun.error}</span>
-                        ) : currentRun.done && currentRun.bestDeal && !currentRun.bestDeal.error ? (
-                          <>
-                            Found best deal at <strong>{currentRun.bestDeal.store}</strong> for{" "}
-                            <strong>
-                              {currentRun.currency} {currentRun.bestDeal.total_price}
-                            </strong>
-                            .
-                          </>
-                        ) : currentRun.done && currentRun.bestDeal?.error ? (
-                          <span>{currentRun.bestDeal.error}</span>
-                        ) : (
-                          <span>{activeStage?.detail || "Working on your request..."}</span>
-                        )}
-                      </div>
-                    </div>
+                          {showLogs && turn.logs?.length > 0 && (
+                            <TerminalLogs logs={turn.logs} />
+                          )}
+
+                          <div className="bot-status-row">
+                            <div className="bot-status-text">
+                              {turn.error ? (
+                                <span className="err-text">{turn.error}</span>
+                              ) : turn.reply ? (
+                                <span>{turn.reply}</span>
+                              ) : turn.done && turn.bestDeal && !turn.bestDeal.error ? (
+                                <>
+                                  Found best deal at <strong>{turn.bestDeal.store}</strong> for{" "}
+                                  <strong>
+                                    {turn.currency} {turn.bestDeal.total_price}
+                                  </strong>
+                                  .
+                                </>
+                              ) : turn.done && turn.bestDeal?.error ? (
+                                <span>{turn.bestDeal.error}</span>
+                              ) : (
+                                <span>{turnStage?.detail || "Working on your request..."}</span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
 
                   {selectedStores.length > 0 && (

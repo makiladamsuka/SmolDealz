@@ -75,6 +75,8 @@ async def _stream_thread_job(
 async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
     loop = asyncio.get_running_loop()
+    # Per-WebSocket session memory so follow-ups ("whats tronic price") don't re-run Playwright
+    session_offers: list[dict[str, Any]] = []
 
     try:
         while True:
@@ -91,16 +93,26 @@ async def websocket_endpoint(websocket: WebSocket):
                 selected_stores = msg.get("selected_stores")
                 api_key = msg.get("api_key")
                 model_id = msg.get("model_id")
+                previous_intent = msg.get("previous_intent")
+                current_session_offers = list(session_offers)
 
                 def run_deal_job(emit: Callable[[dict[str, Any]], None]) -> None:
                     set_clarification_mode(interactive=False)
+                    def capture_and_emit(event: dict[str, Any]) -> None:
+                        if event.get("type") == "complete" and event.get("offers"):
+                            session_offers.clear()
+                            session_offers.extend(event["offers"])
+                        emit(event)
+
                     try:
                         run(
                             query,
-                            emit=emit,
+                            emit=capture_and_emit,
                             selected_stores=selected_stores,
                             api_key=api_key,
                             model_id=model_id,
+                            previous_intent=previous_intent,
+                            session_offers=current_session_offers,
                         )
                     finally:
                         set_clarification_mode(interactive=True)

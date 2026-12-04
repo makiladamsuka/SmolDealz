@@ -321,25 +321,42 @@ def ensure_discovered_stores(item: str, region: str = "Sri Lanka", force_refresh
 # 3. CANDIDATE FILTERING & TIERED SEARCH (ASYNC)
 # =====================================================================
 
+_ACCESSORY_KEYWORDS = (
+    "holder", "bracket", "mount", "case", "cover", "cable",
+    "tester", "controller", "driver", "drive board", "control module",
+    "shield", "adapter", "breakout", "expansion", "breadboard",
+)
+
+
 def _score_and_rank_candidates(valid_items: list[dict], query: str) -> tuple[list[dict], list[str]]:
-    """Score and rank valid product links by keyword relevance to `query`."""
+    """Score and rank valid product links by keyword relevance, requiring part numbers and penalizing accessories."""
     query_words = [w.lower() for w in re.findall(r"\w+", query) if len(w) > 1]
     query_lower = query.lower()
+    part_tokens = [w for w in query_words if any(ch.isdigit() for ch in w)]
+
     scored_items: list[tuple[int, dict]] = []
     for item in valid_items:
         title_lower = item["title"].lower()
         url_lower = item["url"].lower()
-        matched_words = sum(1 for w in query_words if w in title_lower or w in url_lower)
+        combined = f"{title_lower} {url_lower}"
+
+        # If the user named a model/part number (e.g. esp32, sg90, mg90s), require it
+        if part_tokens and not any(pt in combined for pt in part_tokens):
+            continue
+
+        matched_words = sum(1 for w in query_words if w in combined)
         if matched_words > 0:
             penalty = 0
             if any(k in title_lower for k in ("lexus", "bumper", "parktronic", "car reverse")) and "car" not in query_lower:
-                penalty += 3
-            if any(k in title_lower for k in ("holder", "bracket", "mount", "case", "cover", "cable")) and not any(
-                k in query_lower for k in ("holder", "bracket", "mount", "case", "cover", "cable")
-            ):
-                penalty += 2
-            bonus = 1 if ("module" in title_lower or "hc-sr04" in title_lower) else 0
-            scored_items.append((matched_words * 10 + bonus - penalty, item))
+                penalty += 15
+            for acc in _ACCESSORY_KEYWORDS:
+                if acc in title_lower and acc not in query_lower:
+                    penalty += 12
+            # Penalize "for <part>" (e.g. "Servo Tester for SG90")
+            for pt in part_tokens:
+                if re.search(rf"\bfor\s+{re.escape(pt)}\b", title_lower):
+                    penalty += 15
+            scored_items.append((matched_words * 10 - penalty, item))
 
     scored_items.sort(key=lambda x: x[0], reverse=True)
     return [item for _, item in scored_items[:6]], query_words

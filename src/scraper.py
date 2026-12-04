@@ -22,8 +22,10 @@ from pathlib import Path
 import re
 import time
 from urllib.parse import quote_plus, urljoin, urlparse
+import warnings
 
 from bs4 import BeautifulSoup
+warnings.filterwarnings("ignore", message=".*duckduckgo_search.*")
 from duckduckgo_search import DDGS
 import httpx
 from playwright.async_api import Browser, BrowserContext, Page, async_playwright
@@ -71,7 +73,7 @@ _NON_PRODUCT_URL_PATTERNS = (
 )
 
 # Known JS-heavy SPA domains that require a real browser instead of httpx
-_SPA_STORE_DOMAINS = ("daraz.",)
+_SPA_STORE_DOMAINS = ("daraz.", "tronic.lk")
 
 
 def _is_spa_store(url: str) -> bool:
@@ -189,7 +191,7 @@ def _discover_stores_via_search(item: str, region: str = "Sri Lanka", count: int
     seen_domains = set()
     try:
         keywords = [w.lower() for w in re.findall(r"\w+", item) if len(w) > 2]
-        results = DDGS().text(query, max_results=12)
+        results = DDGS(timeout=6).text(query, max_results=12)
         for r in results:
             href = r.get("href", "")
             title = r.get("title", "")
@@ -321,6 +323,64 @@ def ensure_discovered_stores(item: str, region: str = "Sri Lanka", force_refresh
 # 3. CANDIDATE FILTERING & TIERED SEARCH (ASYNC)
 # =====================================================================
 
+_STOP_WORDS = {"for", "the", "and", "with", "in", "of", "to", "a", "an", "my", "me", "need", "find", "buy", "get"}
+
+# "5v", "3.3v", "16mhz", "8l", "0.96", "128x64", "i2c", "spi"... are SPECS/ATTRIBUTES, not model numbers
+_SPEC_TOKEN_RE = re.compile(
+    r"^\d+(?:\.\d+)?(?:v|mv|a|ma|mah|w|kw|hz|khz|mhz|ghz|kb|mb|gb|tb|g|kg|mg|mm|cm|m|l|ml|k|ohm|pin|inch|in|x|rpm|wd|ch)$"
+    r"|^\d{1,3}x\d{1,3}$"
+    r"|^\d+\.\d+$"
+    r"|^\d{1,2}$"
+    r"|^(?:i2c|iic|spi|uart|pwm|ttl|2wd|4wd|3d|4g|5g|2g|3g|ac|dc|inch|inches|volt|volts|watt|watts|liter|liters|litre|litres)$",
+    re.IGNORECASE,
+)
+
+
+def _is_spec_token(token: str) -> bool:
+    return bool(_SPEC_TOKEN_RE.match(token.strip().lower()))
+
+
+def _core_search_query(query: str) -> str:
+    """Strip spec tokens (5V, 16MHz, 1.8L...) so the STORE search stays broad; specs are used later for ranking."""
+    kept = [t for t in query.split() if not _is_spec_token(re.sub(r"[^\w.]", "", t))]
+    core = " ".join(kept).strip()
+    return core or query
+
+
+def _short_fallback_query(query: str) -> str | None:
+    """Compact 1-3 token fallback for picky store search engines when the full query returns 0 hits."""
+    words = [w for w in re.findall(r"[A-Za-z0-9\-]+", query) if len(w) > 1]
+    model_tokens = [w for w in words if any(ch.isdigit() for ch in w) and not _is_spec_token(w)]
+    alpha_words = [w for w in words if w.isalpha() and w.lower() not in _STOP_WORDS]
+
+    if model_tokens:
+        # Prefer the longest/most specific part number (e.g. VL53L0X, GP2Y0A21, MG90)
+        best_model = max(model_tokens, key=len)
+        short = best_model if len(best_model) >= 5 else f"{best_model} {alpha_words[0]}" if alpha_words else best_model
+    elif len(alpha_words) > 3:
+        short = " ".join(alpha_words[:3])
+    else:
+        return None
+
+    return short if short.lower() != _core_search_query(query).lower() else None
+
+
+def _stem_word(w: str) -> str:
+    """Lightweight plural stemmer: motors -> motor, sensors -> sensor, batteries -> battery."""
+    if len(w) > 4 and w.endswith("ies"):
+        return w[:-3] + "y"
+    if len(w) > 4 and w.endswith("es") and w[-3] in "sxz":
+        return w[:-2]
+    if len(w) > 3 and w.endswith("s") and not w.endswith("ss"):
+        return w[:-1]
+    return w
+
+
+def _term_in_title(term: str, title_lower: str) -> bool:
+    """Whole-word match (so 'mega' does NOT match inside 'ATmega328P')."""
+    return bool(re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", title_lower))
+
+
 _ACCESSORY_KEYWORDS = (
     "holder", "bracket", "mount", "case", "cover", "cable",
     "tester", "controller", "driver", "drive board", "control module",
@@ -328,35 +388,87 @@ _ACCESSORY_KEYWORDS = (
 )
 
 
-def _score_and_rank_candidates(valid_items: list[dict], query: str) -> tuple[list[dict], list[str]]:
-    """Score and rank valid product links by keyword relevance, requiring part numbers and penalizing accessories."""
+def _score_and_rank_candidates(
+    valid_items: list[dict],
+    query: str,
+    reject_terms: list[str] | None = None,
+) -> tuple[list[dict], list[str]]:
+    """Rank candidates by IDENTITY match (model numbers + name words), treating specs as soft bonuses only."""
     query_words = [w.lower() for w in re.findall(r"\w+", query) if len(w) > 1]
     query_lower = query.lower()
-    part_tokens = [w for w in query_words if any(ch.isdigit() for ch in w)]
+
+    spec_tokens = [w for w in query_words if _is_spec_token(w)]
+    model_tokens = [w for w in query_words if any(ch.isdigit() for ch in w) and not _is_spec_token(w)]
+    alpha_words = [w for w in query_words if w.isalpha() and w not in _STOP_WORDS]
+
+    active_rejects = _ACTIVE_REJECT_TERMS if reject_terms is None else reject_terms
+    dynamic_rejects = [
+        r.strip().lower()
+        for r in active_rejects
+        if r and len(r.strip()) >= 3 and not _term_in_title(r.strip().lower(), query_lower)
+    ]
 
     scored_items: list[tuple[int, dict]] = []
     for item in valid_items:
         title_lower = item["title"].lower()
         url_lower = item["url"].lower()
+        title_tokens = re.findall(r"[a-z0-9]+", title_lower)
+        url_tokens = set(re.findall(r"[a-z0-9]+", url_lower))
         combined = f"{title_lower} {url_lower}"
 
-        # If the user named a model/part number (e.g. esp32, sg90, mg90s), require it
-        if part_tokens and not any(pt in combined for pt in part_tokens):
+        # 1. Reject confusable lookalikes (whole-word match only)
+        if any(_term_in_title(rej, title_lower) for rej in dynamic_rejects):
             continue
 
-        matched_words = sum(1 for w in query_words if w in combined)
-        if matched_words > 0:
-            penalty = 0
-            if any(k in title_lower for k in ("lexus", "bumper", "parktronic", "car reverse")) and "car" not in query_lower:
+        # 2. Model numbers (esp32, sg90, atmega328p, vl53l0x...) must appear; specs (5v, 16mhz) never act as model numbers
+        matched_models = [m for m in model_tokens if m in combined]
+        model_hits = len(matched_models)
+        if model_tokens and model_hits == 0:
+            continue
+
+        # 3. Name words (arduino, pro, mini...) — plural-safe & relaxed when a specific part code already matched
+        stemmed_title = [_stem_word(t) for t in title_tokens]
+        stemmed_url = {_stem_word(t) for t in url_tokens}
+
+        def _alpha_hit(w: str) -> bool:
+            sw = _stem_word(w)
+            return (
+                sw in stemmed_url
+                or sw in stemmed_title
+                or any(t.startswith(sw) for t in stemmed_title if len(sw) >= 3)
+            )
+
+        alpha_hits = sum(1 for w in alpha_words if _alpha_hit(w))
+        has_specific_model = any(len(m) >= 5 for m in matched_models)
+        if alpha_words:
+            if has_specific_model:
+                needed = 0  # Exact part code (e.g. vl53l0x, gp2y0a21, atmega328p) is unambiguous
+            elif model_hits > 0:
+                needed = 1  # Short model code (e.g. mg90, esp32) + at least 1 descriptive word
+            elif len(alpha_words) <= 3:
+                needed = len(alpha_words)  # short plain-name query: ALL words must match
+            else:
+                needed = max(1, -(-len(alpha_words) * 6 // 10))  # ceil(60%)
+            if alpha_hits < needed:
+                continue
+        elif not model_tokens and not any(w in combined for w in query_words):
+            continue
+
+        spec_hits = sum(1 for s in spec_tokens if s in combined)
+
+        penalty = 0
+        if any(k in title_lower for k in ("lexus", "bumper", "parktronic", "car reverse")) and "car" not in query_lower:
+            penalty += 15
+        for acc in _ACCESSORY_KEYWORDS:
+            if acc in title_lower and acc not in query_lower:
+                penalty += 12
+        # Penalize "for <part>" (e.g. "Servo Tester for SG90")
+        for pt in model_tokens:
+            if re.search(rf"\bfor\s+{re.escape(pt)}\b", title_lower):
                 penalty += 15
-            for acc in _ACCESSORY_KEYWORDS:
-                if acc in title_lower and acc not in query_lower:
-                    penalty += 12
-            # Penalize "for <part>" (e.g. "Servo Tester for SG90")
-            for pt in part_tokens:
-                if re.search(rf"\bfor\s+{re.escape(pt)}\b", title_lower):
-                    penalty += 15
-            scored_items.append((matched_words * 10 - penalty, item))
+
+        score = alpha_hits * 10 + model_hits * 15 + spec_hits * 4 - penalty
+        scored_items.append((score, item))
 
     scored_items.sort(key=lambda x: x[0], reverse=True)
     return [item for _, item in scored_items[:6]], query_words
@@ -449,16 +561,18 @@ async def _search_tier1_async(context: BrowserContext, store: DiscoveredStore, s
             target_url = f"{store.url.rstrip('/')}/?s={quote_plus(search_query)}&post_type=product"
 
         await page.goto(target_url, timeout=22000, wait_until="domcontentloaded")
-        # Wait briefly for SPA product cards (like Daraz catalog) to render
+        # Universally wait for AJAX / SPA search grids to finish rendering on ANY storefront
         try:
-            await page.wait_for_selector(
-                "a[href*='/product/'], a[href*='/products/'], .product, .product-card",
-                timeout=5000,
-            )
+            await page.wait_for_load_state("networkidle", timeout=5000)
         except Exception:
             pass
 
         status, items, _ = await _verify_and_filter_candidates_async(page, search_query, domain)
+        # If only static sidebar/featured links were present on first check, give JS-rendered grids a brief retry
+        if status == "IRRELEVANT_CANDIDATES":
+            await page.wait_for_timeout(1500)
+            status, items, _ = await _verify_and_filter_candidates_async(page, search_query, domain)
+
         return items if status == "SUCCESS" else []
     except Exception:
         return []
@@ -467,40 +581,92 @@ async def _search_tier1_async(context: BrowserContext, store: DiscoveredStore, s
 
 
 async def _search_tier2_async(context: BrowserContext, store: DiscoveredStore, search_query: str) -> list[dict]:
-    """Tier 2: On-site Search Bar interaction."""
+    """Tier 2: Universal site-agnostic on-site Search Bar interaction (works for any SPA or SSR store)."""
     page = await context.new_page()
     await _STEALTH.apply_stealth_async(page)
     domain = urlparse(store.url).netloc.lower().removeprefix("www.")
     try:
         await page.goto(store.url, timeout=22000, wait_until="domcontentloaded")
+        try:
+            await page.wait_for_load_state("networkidle", timeout=4500)
+        except Exception:
+            pass
+
         search_selectors = (
+            "input[type='search']",
             "input[name='query']",
             "input[name='s']",
             "input[name='q']",
-            "input[type='search']",
             "input[placeholder*='search' i]",
+            "input[aria-label*='search' i]",
             "input[name*='search' i]",
             "#search",
         )
-        input_element = None
-        for sel in search_selectors:
-            loc = page.locator(sel).first
-            if await loc.count() > 0 and await loc.is_visible():
-                input_element = loc
-                break
+
+        async def _find_visible_search_input():
+            for sel in search_selectors:
+                loc = page.locator(sel).first
+                if await loc.count() > 0 and await loc.is_visible():
+                    return loc
+            return None
+
+        input_element = await _find_visible_search_input()
+        # Some modern storefronts hide the search bar behind a search icon/toggle button
+        if not input_element:
+            for toggle_sel in (
+                "button[aria-label*='search' i]",
+                "a[aria-label*='search' i]",
+                ".search-toggle",
+                ".header-search-icon",
+            ):
+                btn = page.locator(toggle_sel).first
+                if await btn.count() > 0 and await btn.is_visible():
+                    try:
+                        await btn.click(timeout=2000)
+                        await page.wait_for_timeout(400)
+                        input_element = await _find_visible_search_input()
+                        if input_element:
+                            break
+                    except Exception:
+                        pass
 
         if not input_element:
             return []
 
+        before_url = page.url
+        await input_element.click()
         await input_element.fill(search_query)
         await input_element.press("Enter")
         try:
-            await page.wait_for_load_state("domcontentloaded", timeout=12000)
+            await page.wait_for_load_state("networkidle", timeout=6000)
         except Exception:
             pass
-        await page.wait_for_timeout(1500)
+        await page.wait_for_timeout(1200)
 
         status, items, _ = await _verify_and_filter_candidates_async(page, search_query, domain)
+        # If Enter didn't submit (e.g. JS click-only search bar), try clicking the search submit button
+        if status != "SUCCESS" and page.url == before_url:
+            for submit_sel in (
+                "form button[type='submit']",
+                "button[aria-label*='search' i]",
+                "button.search-submit",
+                ".search-button",
+            ):
+                btn = page.locator(submit_sel).first
+                if await btn.count() > 0 and await btn.is_visible():
+                    try:
+                        await btn.click(timeout=2000)
+                        try:
+                            await page.wait_for_load_state("networkidle", timeout=5000)
+                        except Exception:
+                            pass
+                        await page.wait_for_timeout(1200)
+                        status, items, _ = await _verify_and_filter_candidates_async(page, search_query, domain)
+                        if status == "SUCCESS":
+                            break
+                    except Exception:
+                        pass
+
         return items if status == "SUCCESS" else []
     except Exception:
         return []
@@ -517,7 +683,7 @@ async def _search_tier3_ddg_async(store: DiscoveredStore, search_query: str) -> 
         matched = []
         seen = set()
         try:
-            results = DDGS().text(f"site:{domain} {search_query}", max_results=8)
+            results = DDGS(timeout=6).text(f"site:{domain} {search_query}", max_results=8)
             for r in results:
                 href = r.get("href", "")
                 title = (r.get("title") or "").strip()
@@ -532,9 +698,13 @@ async def _search_tier3_ddg_async(store: DiscoveredStore, search_query: str) -> 
                 matched.append({"title": title or href, "url": href})
         except Exception:
             pass
-        return matched[:4]
+        ranked, _ = _score_and_rank_candidates(matched, search_query)
+        return ranked[:4]
 
-    return await asyncio.to_thread(_run_ddg)
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(_run_ddg), timeout=8.0)
+    except Exception:
+        return []
 
 
 async def _search_httpx_async(
@@ -888,7 +1058,7 @@ async def _capture_annotated_screenshot_async(
         raw_int = str(int(numeric_price)) if numeric_price >= 1 else f"{numeric_price:.2f}"
 
         await page.evaluate(
-            """({ priceHint, formattedInt, rawInt, badgeText, inStock }) => {
+            """({ priceHint, formattedInt, rawInt, inStock }) => {
                 // Remove obstructive cookie popups before screenshot
                 document.querySelectorAll('[class*="cookie"], [id*="cookie"]').forEach(el => {
                     if (el.innerText && el.innerText.toLowerCase().includes('cookie')) {
@@ -941,35 +1111,11 @@ async def _capture_annotated_screenshot_async(
                         break;
                     }
                 }
-
-                // 3. Inject a verification stamp banner at top-right
-                const stamp = document.createElement('div');
-                stamp.textContent = badgeText;
-                stamp.style.cssText = [
-                    'position: fixed',
-                    'top: 12px',
-                    'right: 12px',
-                    'z-index: 2147483647',
-                    'background: ' + (inStock ? '#16a34a' : '#dc2626'),
-                    'color: #ffffff',
-                    'font-family: system-ui, -apple-system, sans-serif',
-                    'font-size: 13px',
-                    'font-weight: 700',
-                    'padding: 8px 14px',
-                    'border-radius: 6px',
-                    'box-shadow: 0 4px 12px rgba(0,0,0,0.28)',
-                    'border: 2px solid #ffffff'
-                ].join(';');
-                document.body.appendChild(stamp);
             }""",
             {
                 "priceHint": (price_text_hint or "").strip(),
                 "formattedInt": formatted_int,
                 "rawInt": raw_int,
-                "badgeText": (
-                    f"SmolDealz Verified • {store_name} • {currency} {numeric_price:,.2f} • "
-                    f"{'IN STOCK' if in_stock else 'OUT OF STOCK'}"
-                ),
                 "inStock": in_stock,
             },
         )
@@ -1261,6 +1407,35 @@ async def inspect_product_page_async(
                 price_text_hint=str(price_raw or ""),
             )
 
+        # Extract clean product photo URL (og:image / main product gallery img)
+        image_url = None
+        try:
+            image_url = await page.evaluate("""() => {
+                const og = document.querySelector('meta[property="og:image"], meta[name="twitter:image"]')?.getAttribute('content');
+                if (og && /^https?:/i.test(og)) return og;
+                const selectors = [
+                    '.woocommerce-product-gallery__image img',
+                    '.product-gallery img',
+                    '.pdp-mod-common-image img',
+                    '[class*="product"] img',
+                    'main img',
+                ];
+                for (const sel of selectors) {
+                    for (const img of document.querySelectorAll(sel)) {
+                        const src = img.currentSrc || img.getAttribute('src') || img.getAttribute('data-src');
+                        if (!src || src.startsWith('data:')) continue;
+                        const rect = img.getBoundingClientRect();
+                        if (rect.width >= 100 && rect.height >= 100) return src;
+                    }
+                }
+                return og || null;
+            }""")
+            if image_url and not image_url.startswith("http"):
+                from urllib.parse import urljoin
+                image_url = urljoin(product_url, image_url)
+        except Exception:
+            image_url = None
+
         return {
             "store": domain,
             "title": title,
@@ -1271,6 +1446,7 @@ async def inspect_product_page_async(
             "snippet": snippet,
             "url": product_url,
             "matched_item": matched_item,
+            "image_url": image_url,
             "screenshot_path": screenshot_path,
             "price_source": price_source or "unmatched",
         }
@@ -1305,6 +1481,7 @@ def upsert_offer_to_blackboard(offer_data: dict) -> ProductOffer | None:
         url=offer_data["url"],
         snippet=offer_data.get("snippet"),
         matched_item=offer_data.get("matched_item"),
+        image_url=offer_data.get("image_url"),
         screenshot_path=offer_data.get("screenshot_path"),
         price_source=offer_data.get("price_source"),
     )
@@ -1366,13 +1543,31 @@ async def _scrape_single_store_worker_async(
         })
 
         try:
+            # Search stores with the CORE name only (specs like 5V/16MHz make store search fuzzy & noisy);
+            # specs are applied afterwards as ranking bonuses.
+            core_query = _core_search_query(search_query)
+
             # Tier 0: Fast parallel HTTP search for static/WooCommerce stores
-            candidates = await _search_httpx_async(http_client, store, search_query)
+            candidates = await _search_httpx_async(http_client, store, core_query)
             tier_used = "Tier 0 (HTTP Fast)" if candidates else "NONE"
 
             if not candidates:
                 ctx = await _ensure_context()
-                tier_used, candidates = await search_store_tiered_async(ctx, store, search_query)
+                tier_used, candidates = await search_store_tiered_async(ctx, store, core_query)
+
+            # Short fallback search (e.g. just part number "VL53L0X" or "MG90 servo") for picky store search bars
+            if not candidates:
+                short_q = _short_fallback_query(search_query)
+                if short_q:
+                    candidates = await _search_httpx_async(http_client, store, short_q)
+                    if candidates:
+                        tier_used = "Tier 0 (Short Fallback)"
+                    else:
+                        ctx = await _ensure_context()
+                        tier_used, candidates = await search_store_tiered_async(ctx, store, short_q)
+
+            if candidates:
+                candidates, _ = _score_and_rank_candidates(candidates, search_query)
 
             if not candidates:
                 emit_event({
@@ -1415,8 +1610,9 @@ async def _scrape_single_store_worker_async(
                     emit_event({
                         "type": "worker_update",
                         "store_id": store_id,
-                        "status": "done" if saved.in_stock else "extracting",
-                        "success": bool(saved.in_stock),
+                        "status": "done",
+                        "success": True,
+                        "in_stock": bool(saved.in_stock),
                         "title": saved.title,
                         "snippet": saved.snippet or "",
                         "price": saved.price,
@@ -1424,6 +1620,7 @@ async def _scrape_single_store_worker_async(
                         "stock": "In Stock" if saved.in_stock else "Out of Stock",
                         "stock_quantity": saved.stock_quantity,
                         "product_url": saved.url,
+                        "image_url": saved.image_url,
                         "screenshot_url": _to_screenshot_url(saved.screenshot_path),
                     })
                     if saved.in_stock:
@@ -1746,6 +1943,70 @@ async def discover_stores_with_details_async(
 
     emit_event({"type": "store_discovery_complete", "stores": results})
     return results
+
+
+_ACTIVE_REJECT_TERMS: list[str] = []
+
+
+def set_reject_terms(terms: list[str] | None) -> None:
+    global _ACTIVE_REJECT_TERMS
+    _ACTIVE_REJECT_TERMS = [t.strip().lower() for t in (terms or []) if t and t.strip()]
+
+
+async def discover_stores_step2_async(
+    item: str,
+    region: str = "Sri Lanka",
+    category: str = "electronics",
+    max_stores: int = 6,
+) -> list[dict]:
+    """Guided Step 2: Discover candidate stores for (item, region, category) so the user can tick which ones to scrape."""
+    deduped: list[dict] = []
+    seen: set[str] = set()
+
+    # Include verified electronics seed stores first only for electronics queries
+    if (category or "").lower() in ("electronics", "robotics", "microcontroller", "components", ""):
+        for s in get_seed_stores(region):
+            domain = urlparse(s.url).netloc.lower().removeprefix("www.")
+            if domain and domain not in seen:
+                seen.add(domain)
+                deduped.append({
+                    "store_id": domain,
+                    "name": s.name,
+                    "base_url": s.url,
+                    "reason": s.reason or "",
+                    "search_url_template": s.search_url_template,
+                })
+
+    if len(deduped) < max_stores:
+        async def _safe_call(fn, *args, timeout_sec: float = 10.0) -> list[dict]:
+            try:
+                return await asyncio.wait_for(asyncio.to_thread(fn, *args), timeout=timeout_sec)
+            except Exception as e:
+                print(f"⚠️  Store discovery helper timed out/failed ({fn.__name__}): {e}")
+                return []
+
+        llm_stores, search_stores = await asyncio.gather(
+            _safe_call(_discover_stores_via_llm, item, region, max_stores, timeout_sec=12.0),
+            _safe_call(_discover_stores_via_search, item, region, max_stores, timeout_sec=7.0),
+        )
+        for s in llm_stores + search_stores:
+            url = (s.get("url") or "").strip()
+            if not url:
+                continue
+            domain = urlparse(url).netloc.lower().removeprefix("www.")
+            if domain and domain not in seen:
+                seen.add(domain)
+                deduped.append({
+                    "store_id": domain,
+                    "name": s.get("name") or domain,
+                    "base_url": url,
+                    "reason": s.get("reason") or "",
+                    "search_url_template": s.get("search_url_template"),
+                })
+            if len(deduped) >= max_stores:
+                break
+
+    return deduped
 
 
 def run_async(coro):

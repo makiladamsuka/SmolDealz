@@ -1,26 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
-import { Check, Plus, RotateCw, Send, Terminal, X } from "lucide-react";
+import { ArrowRight, ArrowUp, ArrowUpRight, Check, Minus, Plus, X } from "lucide-react";
 import { useAgentSocket } from "./hooks/useAgentSocket";
 import Sidebar from "./components/Sidebar";
 import TopTabs from "./components/TopTabs";
 import ParallelColumns from "./components/ParallelColumns";
 import RightInspector from "./components/RightInspector";
-import StoreInspector from "./components/StoreInspector";
-import TerminalLogs from "./components/TerminalLogs";
 import SavedView from "./components/SavedView";
 import HistoryView from "./components/HistoryView";
 import SettingsView from "./components/SettingsView";
 import "./App.css";
 
 const QUICK_PROMPTS = [
+  "arduino pro mini",
   "3 mg90 servo motors in Sri Lanka under Rs. 3500",
-  "ESP32 DevKit V1 in Sri Lanka",
-  "HC-SR04 ultrasonic sensor",
-];
-
-const STORE_PROMPTS = [
-  "Electronics & robotics component stores in Sri Lanka",
-  "3D printing & Arduino shops in Colombo",
+  "1.8L rice cooker in Sri Lanka",
 ];
 
 function loadLS(key, fallback) {
@@ -33,17 +26,14 @@ function loadLS(key, fallback) {
 }
 
 export default function App() {
-  const [activePage, setActivePage] = useState("home"); // home | stores | saved | history | settings
-  const [activeTab, setActiveTab] = useState("chat");   // chat | stores | history
+  const [activePage, setActivePage] = useState("home"); // home | saved | history | settings
+  const [activeTab, setActiveTab] = useState("chat");   // chat | history
   const [selectedWorkerId, setSelectedWorkerId] = useState(null);
-  const [selectedStoreInfoId, setSelectedStoreInfoId] = useState(null);
-  const [showLogs, setShowLogs] = useState(false);
   const [input, setInput] = useState("");
   const [customUrl, setCustomUrl] = useState("");
 
   const [savedItems, setSavedItems] = useState(() => loadLS("smoldealz_saved", []));
   const [history, setHistory] = useState(() => loadLS("smoldealz_history", []));
-  const [selectedStores, setSelectedStores] = useState(() => loadLS("smoldealz_stores", []));
   const [settings, setSettings] = useState(() =>
     loadLS("smoldealz_settings", {
       apiKey: "",
@@ -62,10 +52,6 @@ export default function App() {
   }, [history]);
 
   useEffect(() => {
-    localStorage.setItem("smoldealz_stores", JSON.stringify(selectedStores));
-  }, [selectedStores]);
-
-  useEffect(() => {
     localStorage.setItem("smoldealz_settings", JSON.stringify(settings));
   }, [settings]);
 
@@ -74,12 +60,12 @@ export default function App() {
     isRunning,
     turns,
     currentRun,
-    sendQuery,
+    runStep1,
+    runStep2,
+    runStep3,
+    updateLatestTurn,
     resetRun,
     loadSavedRun,
-    isDiscoveringStores,
-    discoveredStores,
-    discoverStores,
   } = useAgentSocket({
     onRunComplete: (completedRun) => {
       setHistory((prev) => [completedRun, ...prev.slice(0, 19)]);
@@ -98,14 +84,6 @@ export default function App() {
     const firstDone = Object.values(currentRun.workers || {}).find((w) => w.success);
     return firstDone || null;
   }, [currentRun, selectedWorkerId]);
-
-  const activeDiscoveredStore = useMemo(() => {
-    if (discoveredStores.length === 0) return null;
-    return (
-      discoveredStores.find((s) => s.store_id === selectedStoreInfoId) ||
-      discoveredStores[0]
-    );
-  }, [discoveredStores, selectedStoreInfoId]);
 
   const selectedUrl = selectedOffer?.url || selectedOffer?.product_url;
   const isSaved = Boolean(selectedUrl && savedItems.some((i) => i.url === selectedUrl));
@@ -131,74 +109,71 @@ export default function App() {
     });
   };
 
-  const handleToggleSelectedStore = (store) => {
-    const id = store.store_id;
-    setSelectedStores((prev) => {
-      if (prev.some((s) => s.store_id === id)) {
-        return prev.filter((s) => s.store_id !== id);
-      }
-      return [
-        ...prev,
-        { store_id: id, name: store.name, base_url: store.base_url },
-      ];
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    const text = input.trim();
+    if (!text || isRunning) return;
+    setSelectedWorkerId(null);
+    runStep1(text, { apiKey: settings.apiKey, modelId: settings.modelId });
+    setInput("");
+  };
+
+  const handlePickClarification = (turn, opt) => {
+    const isAny = opt.toLowerCase() === "any";
+    const baseItem = turn.intentData?.item || turn.query;
+    const refinedItem = isAny
+      ? baseItem
+      : baseItem.toLowerCase().includes(opt.toLowerCase())
+      ? baseItem
+      : `${baseItem} ${opt}`;
+    const updatedIntent = { ...turn.intentData, item: refinedItem };
+    updateLatestTurn((t) => ({
+      ...t,
+      intentData: updatedIntent,
+      selectedClarification: opt,
+    }));
+  };
+
+  const handleToggleStoreTick = (storeId) => {
+    updateLatestTurn((t) => {
+      const has = t.tickedStoreIds.includes(storeId);
+      return {
+        ...t,
+        tickedStoreIds: has
+          ? t.tickedStoreIds.filter((id) => id !== storeId)
+          : [...t.tickedStoreIds, storeId],
+      };
     });
   };
 
-  const handleAddCustomStore = (e) => {
+  const handleAddCustomStoreToTurn = (e) => {
     e.preventDefault();
     let url = customUrl.trim();
     if (!url) return;
     if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
     try {
       const host = new URL(url).hostname.replace(/^www\./, "");
-      if (!selectedStores.some((s) => s.store_id === host)) {
-        setSelectedStores((prev) => [
-          ...prev,
-          { store_id: host, name: host, base_url: url },
-        ]);
-      }
+      const newStore = { store_id: host, name: host, base_url: url, reason: "Added manually" };
+      updateLatestTurn((t) => ({
+        ...t,
+        candidateStores: t.candidateStores.some((s) => s.store_id === host)
+          ? t.candidateStores
+          : [...t.candidateStores, newStore],
+        tickedStoreIds: t.tickedStoreIds.includes(host)
+          ? t.tickedStoreIds
+          : [...t.tickedStoreIds, host],
+      }));
       setCustomUrl("");
     } catch {
       // ignore invalid URL
     }
   };
 
-  const isStoreMode = activePage === "stores";
-  const isEmptyCenter = isStoreMode
-    ? discoveredStores.length === 0 && !isDiscoveringStores
-    : turns.length === 0;
-  const busy = isStoreMode ? isDiscoveringStores : isRunning;
-
-  const handleSubmit = (e) => {
-    e.preventDefault();
-    const text = input.trim();
-    if (!text || busy) return;
-    if (isStoreMode) {
-      setSelectedStoreInfoId(null);
-      discoverStores(text, {
-        region: settings.region,
-        apiKey: settings.apiKey,
-        modelId: settings.modelId,
-      });
-    } else {
-      setSelectedWorkerId(null);
-      sendQuery(text, {
-        selectedStores,
-        apiKey: settings.apiKey,
-        modelId: settings.modelId,
-      });
-    }
-    setInput("");
-  };
-
-  const handleNavigate = (page) => {
-    setActivePage(page);
-    if (page === "home") setActiveTab("chat");
-    else if (page === "stores") setActiveTab("stores");
-    else if (page === "history") setActiveTab("history");
-  };
-
-  const activeStage = currentRun?.stages?.find((s) => s.status === "running");
+  const isEmptyCenter = turns.length === 0;
+  const showInspector = useMemo(() => {
+    if (selectedOffer) return true;
+    return turns.some((t) => t.step === "scraping" || t.step === "done");
+  }, [turns, selectedOffer]);
 
   const renderChatInput = () => (
     <form className="floating-input" onSubmit={handleSubmit}>
@@ -207,15 +182,16 @@ export default function App() {
         value={input}
         onChange={(e) => setInput(e.target.value)}
         placeholder=""
-        disabled={!connected || busy}
+        aria-label="Search product"
+        disabled={!connected || isRunning}
       />
       <button
         type="submit"
         className="send-circle"
-        disabled={!connected || busy || !input.trim()}
-        aria-label="Send"
+        disabled={!connected || isRunning || !input.trim()}
+        aria-label="Run search"
       >
-        <Send size={15} strokeWidth={1.8} />
+        <ArrowUp size={16} strokeWidth={2.1} />
       </button>
     </form>
   );
@@ -224,7 +200,10 @@ export default function App() {
     <div className="bento-root">
       <Sidebar
         activePage={activePage}
-        onNavigate={handleNavigate}
+        onNavigate={(page) => {
+          setActivePage(page);
+          if (page === "home") setActiveTab("chat");
+        }}
         savedCount={savedItems.length}
         connected={connected}
       />
@@ -234,11 +213,9 @@ export default function App() {
           activeTab={activePage === "saved" || activePage === "settings" ? "" : activeTab}
           onSelectTab={(tab) => {
             setActiveTab(tab);
-            if (tab === "chat") setActivePage("home");
-            else if (tab === "stores") setActivePage("stores");
-            else if (tab === "history") setActivePage("history");
+            setActivePage(tab === "history" ? "history" : "home");
           }}
-          activeTitle={currentRun?.query}
+          activeTitle={currentRun?.intentData?.item || currentRun?.query}
           historyCount={history.length}
           onNewChat={() => {
             resetRun();
@@ -266,11 +243,7 @@ export default function App() {
               setSelectedWorkerId(null);
               setActivePage("home");
               setActiveTab("chat");
-              sendQuery(q, {
-                selectedStores,
-                apiKey: settings.apiKey,
-                modelId: settings.modelId,
-              });
+              runStep1(q, { apiKey: settings.apiKey, modelId: settings.modelId });
             }}
             onClear={() => setHistory([])}
           />
@@ -284,44 +257,18 @@ export default function App() {
           />
         ) : (
           <div className="two-cols">
-            {/* ── LEFT COLUMN (SHARED BY HOME & STORE FIND) ── */}
+            {/* ── LEFT COLUMN: GUIDED STEP-BY-STEP CHAT ── */}
             <section className={`left-col ${isEmptyCenter ? "centered-mode" : ""}`}>
-              {!isEmptyCenter && !isStoreMode && (
+              {!isEmptyCenter && (
                 <div className="mini-toolbar">
+                  <div className="toolbar-group" />
                   <div className="toolbar-group">
-                    <button
-                      type="button"
-                      className={`icon-sq ${showLogs ? "active" : ""}`}
-                      onClick={() => setShowLogs((v) => !v)}
-                      title="Toggle Terminal Logs"
-                    >
-                      <Terminal size={15} strokeWidth={1.75} />
-                    </button>
-                  </div>
-                  <div className="toolbar-group">
-                    <button
-                      type="button"
-                      className="icon-sq"
-                      onClick={() =>
-                        currentRun?.query &&
-                        !isRunning &&
-                        sendQuery(currentRun.query, {
-                          selectedStores,
-                          apiKey: settings.apiKey,
-                          modelId: settings.modelId,
-                        })
-                      }
-                      disabled={!currentRun?.query || isRunning}
-                      title="Re-run Search"
-                    >
-                      <RotateCw size={14} strokeWidth={1.75} />
-                    </button>
                     <button
                       type="button"
                       className="icon-sq"
                       onClick={resetRun}
                       disabled={isRunning}
-                      title="Clear"
+                      title="Clear Chat"
                     >
                       <X size={14} strokeWidth={1.75} />
                     </button>
@@ -331,225 +278,390 @@ export default function App() {
 
               {isEmptyCenter ? (
                 <div className="center-hero">
+                  <div className="hero-kicker">
+                    <span className="kicker-dot" />
+                    <span>01 VERIFY · 02 SELECT STORES · 03 LIVE PROOF</span>
+                  </div>
                   <h1>
-                    {isStoreMode ? (
-                      <>
-                        Find & manage <strong>top stores</strong>
-                        <br />
-                        for your searches
-                      </>
-                    ) : (
-                      <>
-                        Hi there! I’m <strong>your AI shopping assistant:</strong>
-                        <br />
-                        Find the <strong>best deals</strong> effortlessly!
-                      </>
-                    )}
+                    Compare live prices across local stores.
                   </h1>
 
                   <div className="center-input-wrap">{renderChatInput()}</div>
 
-                  {!isStoreMode && selectedStores.length > 0 && (
-                    <div className="active-stores-bar">
-                      <span className="stores-label">Active stores:</span>
-                      {selectedStores.map((s) => (
-                        <span key={s.store_id} className="store-chip">
-                          {s.name}
-                          <button
-                            type="button"
-                            onClick={() => handleToggleSelectedStore(s)}
-                            aria-label={`Remove ${s.name}`}
-                          >
-                            <X size={11} />
-                          </button>
-                        </span>
-                      ))}
-                    </div>
-                  )}
-
                   <div className="prompt-chips">
-                    {(isStoreMode ? STORE_PROMPTS : QUICK_PROMPTS).map((q) => (
+                    {QUICK_PROMPTS.map((q) => (
                       <button
                         key={q}
                         type="button"
                         className="prompt-chip"
                         onClick={() =>
-                          isStoreMode
-                            ? discoverStores(q, {
-                                region: settings.region,
-                                apiKey: settings.apiKey,
-                                modelId: settings.modelId,
-                              })
-                            : sendQuery(q, {
-                                selectedStores,
-                                apiKey: settings.apiKey,
-                                modelId: settings.modelId,
-                              })
+                          runStep1(q, { apiKey: settings.apiKey, modelId: settings.modelId })
                         }
                         disabled={!connected}
                       >
-                        {q}
+                        <span>{q}</span>
+                        <ArrowUpRight size={13} strokeWidth={1.85} className="chip-arrow" />
                       </button>
                     ))}
                   </div>
                 </div>
-              ) : isStoreMode ? (
-                <>
-                  <div className="left-scroll">
-                    <div className="stores-top-bar">
-                      <span className="parallel-meta">
-                        {isDiscoveringStores
-                          ? "Discovering stores & scraping contact details..."
-                          : `${discoveredStores.length} stores found`}
-                      </span>
-                      <form className="add-url-form" onSubmit={handleAddCustomStore}>
-                        <input
-                          type="text"
-                          value={customUrl}
-                          onChange={(e) => setCustomUrl(e.target.value)}
-                          placeholder="Add store URL..."
-                        />
-                        <button type="submit" className="icon-sq sm" title="Add store URL">
-                          <Plus size={14} />
-                        </button>
-                      </form>
-                    </div>
-
-                    <div className="discovered-list">
-                      {discoveredStores.map((store) => {
-                        const isPinned = selectedStores.some((s) => s.store_id === store.store_id);
-                        const isFocused = activeDiscoveredStore?.store_id === store.store_id;
-                        return (
-                          <div
-                            key={store.store_id}
-                            className={`store-row-card ${isFocused ? "selected" : ""}`}
-                            onClick={() => setSelectedStoreInfoId(store.store_id)}
-                          >
-                            <div className="store-row-main">
-                              <div className="store-row-title">{store.name}</div>
-                              <div className="store-row-url">{store.base_url}</div>
-                              {store.address && (
-                                <div className="store-row-meta">{store.address}</div>
-                              )}
-                            </div>
-
-                            <button
-                              type="button"
-                              className={`pin-btn ${isPinned ? "pinned" : ""}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleToggleSelectedStore(store);
-                              }}
-                            >
-                              {isPinned ? <Check size={13} /> : <Plus size={13} />}
-                              <span>{isPinned ? "Selected" : "Select"}</span>
-                            </button>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                  {renderChatInput()}
-                </>
               ) : (
                 <>
                   <div className="left-scroll">
                     {turns.map((turn, tIdx) => {
-                      const turnStage = turn.stages?.find((s) => s.status === "running");
-                      const hasWorkers = Object.keys(turn.workers || {}).length > 0;
-                      const isChatOnly = Boolean(turn.reply && !hasWorkers);
+                      const isLatest = tIdx === turns.length - 1;
+                      const untickedStores = (turn.candidateStores || []).filter(
+                        (s) => !(turn.scrapedStoreIds || []).includes(s.store_id)
+                      );
+
                       return (
                         <div key={turn.id || tIdx} className="chat-turn">
                           <div className="turn-user-row">
                             <div className="turn-user-bubble">{turn.query}</div>
                           </div>
 
-                          {!isChatOnly && (
-                            <>
-                              <div className="stage-pills">
-                                {turn.stages.map((s) => (
-                                  <span key={s.id} className={`stage-pill ${s.status}`}>
-                                    {s.status === "done" ? "✓" : s.status === "running" ? "●" : s.step}{" "}
-                                    {s.title}
-                                  </span>
-                                ))}
+                          {/* Analyzing */}
+                          {turn.step === "analyzing" && (
+                            <div className="wizard-card" aria-busy="true">
+                              <div className="yt-skel yt-skel-line" style={{ width: 150 }} />
+                              <div className="yt-skel-row">
+                                <div className="yt-skel yt-skel-line xl" style={{ flex: 1, minWidth: 180, height: 38 }} />
+                                <div className="yt-skel yt-skel-pill" style={{ width: 76, height: 28 }} />
+                                <div className="yt-skel yt-skel-pill" style={{ width: 84, height: 28 }} />
+                              </div>
+                              <div className="yt-skel-row">
+                                <div className="yt-skel yt-skel-pill" style={{ width: 92, height: 26 }} />
+                                <div className="yt-skel yt-skel-pill" style={{ width: 88, height: 26 }} />
+                                <div className="yt-skel yt-skel-pill" style={{ width: 64, height: 26 }} />
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Chat / Guardrail / Session Memory Reply */}
+                          {turn.step === "chat" && (
+                            <div className="bot-status-text">{turn.reply}</div>
+                          )}
+
+                          {/* STEP 1: Confirm Product & Clarification */}
+                          {turn.step === "confirm_intent" && turn.intentData && (
+                            <div className="wizard-card">
+                              <div className="wizard-step-label">
+                                <span className="step-num">01</span>
+                                <span>Confirm Product</span>
                               </div>
 
-                              <ParallelColumns
-                                workers={turn.workers}
-                                selectedId={selectedWorkerId || selectedOffer?.store_id}
-                                onSelectWorker={(w) => setSelectedWorkerId(w.store_id)}
-                              />
-                            </>
-                          )}
+                              <div className="intent-summary-row">
+                                <input
+                                  type="text"
+                                  className="intent-edit-input"
+                                  aria-label="Product name"
+                                  value={turn.intentData.item}
+                                  onChange={(e) =>
+                                    updateLatestTurn((t) => ({
+                                      ...t,
+                                      intentData: { ...t.intentData, item: e.target.value },
+                                    }))
+                                  }
+                                />
+                                <div className="qty-stepper">
+                                  <span className="qty-label">Qty</span>
+                                  <button
+                                    type="button"
+                                    className="qty-btn"
+                                    onClick={() =>
+                                      updateLatestTurn((t) => {
+                                        const nextQty = Math.max(1, (t.intentData.quantity || 1) - 1);
+                                        return {
+                                          ...t,
+                                          quantity: nextQty,
+                                          intentData: { ...t.intentData, quantity: nextQty },
+                                        };
+                                      })
+                                    }
+                                    aria-label="Decrease quantity"
+                                  >
+                                    <Minus size={12} strokeWidth={2.2} />
+                                  </button>
+                                  <input
+                                    type="number"
+                                    min="1"
+                                    aria-label="Quantity"
+                                    className="qty-input"
+                                    value={turn.intentData.quantity}
+                                    onChange={(e) => {
+                                      const val = Math.max(1, parseInt(e.target.value, 10) || 1);
+                                      updateLatestTurn((t) => ({
+                                        ...t,
+                                        quantity: val,
+                                        intentData: { ...t.intentData, quantity: val },
+                                      }));
+                                    }}
+                                  />
+                                  <button
+                                    type="button"
+                                    className="qty-btn"
+                                    onClick={() =>
+                                      updateLatestTurn((t) => {
+                                        const nextQty = (t.intentData.quantity || 1) + 1;
+                                        return {
+                                          ...t,
+                                          quantity: nextQty,
+                                          intentData: { ...t.intentData, quantity: nextQty },
+                                        };
+                                      })
+                                    }
+                                    aria-label="Increase quantity"
+                                  >
+                                    <Plus size={12} strokeWidth={2.2} />
+                                  </button>
+                                </div>
+                                <span className="meta-tag">{turn.intentData.region}</span>
+                                <span className="meta-tag">{turn.intentData.category}</span>
+                                {turn.intentData.max_budget != null && (
+                                  <span className="meta-tag">
+                                    Max: {turn.intentData.currency} {turn.intentData.max_budget}
+                                  </span>
+                                )}
+                              </div>
 
-                          {showLogs && turn.logs?.length > 0 && (
-                            <TerminalLogs logs={turn.logs} />
-                          )}
+                              {turn.clarificationQuestion && turn.clarificationOptions?.length > 0 && (
+                                <div className="clarify-box">
+                                  <div className="clarify-q">{turn.clarificationQuestion}</div>
+                                  <div className="clarify-options">
+                                    {turn.clarificationOptions.map((opt) => (
+                                      <button
+                                        key={opt}
+                                        type="button"
+                                        className={`store-toggle-chip ${
+                                          turn.selectedClarification === opt ? "active" : ""
+                                        }`}
+                                        onClick={() => handlePickClarification(turn, opt)}
+                                      >
+                                        {opt}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
 
-                          <div className="bot-status-row">
-                            <div className="bot-status-text">
-                              {turn.error ? (
-                                <span className="err-text">{turn.error}</span>
-                              ) : turn.reply ? (
-                                <span>{turn.reply}</span>
-                              ) : turn.done && turn.bestDeal && !turn.bestDeal.error ? (
-                                <>
-                                  Found best deal at <strong>{turn.bestDeal.store}</strong> for{" "}
-                                  <strong>
-                                    {turn.currency} {turn.bestDeal.total_price}
-                                  </strong>
-                                  .
-                                </>
-                              ) : turn.done && turn.bestDeal?.error ? (
-                                <span>{turn.bestDeal.error}</span>
-                              ) : (
-                                <span>{turnStage?.detail || "Working on your request..."}</span>
+                              {turn.mustNotBe?.length > 0 && (
+                                <div className="exclude-note">
+                                  Excluding lookalikes: {turn.mustNotBe.join(", ")}
+                                </div>
+                              )}
+
+                              {isLatest && (
+                                <div className="wizard-actions">
+                                  <button
+                                    type="button"
+                                    className="btn-wizard-next"
+                                    disabled={isRunning || !turn.intentData.item.trim()}
+                                    onClick={() =>
+                                      runStep2(turn.intentData, {
+                                        apiKey: settings.apiKey,
+                                        modelId: settings.modelId,
+                                      })
+                                    }
+                                  >
+                                    <span>Next: Find Stores</span>
+                                    <ArrowRight size={15} />
+                                  </button>
+                                </div>
                               )}
                             </div>
-                          </div>
+                          )}
+
+                          {/* Finding Stores */}
+                          {turn.step === "finding_stores" && (
+                            <div className="wizard-card" aria-busy="true">
+                              <div className="yt-skel yt-skel-line" style={{ width: 190 }} />
+                              <div className="store-pick-grid">
+                                {[0, 1, 2, 3].map((i) => (
+                                  <div key={i} className="yt-skel yt-skel-store-card" />
+                                ))}
+                              </div>
+                              <div className="wizard-actions">
+                                <div className="yt-skel yt-skel-btn pill" />
+                              </div>
+                            </div>
+                          )}
+
+                          {/* STEP 2: Tick Stores to Search */}
+                          {turn.step === "select_stores" && (
+                            <div className="wizard-card">
+                              <div className="wizard-head-row">
+                                <span className="wizard-step-label">
+                                  <span className="step-num">02</span>
+                                  <span>Select Stores ({turn.tickedStoreIds.length} selected)</span>
+                                </span>
+                                <form className="add-url-form" onSubmit={handleAddCustomStoreToTurn}>
+                                  <input
+                                    type="text"
+                                    value={customUrl}
+                                    onChange={(e) => setCustomUrl(e.target.value)}
+                                    placeholder="Add custom URL..."
+                                  />
+                                  <button type="submit" className="icon-sq sm" title="Add URL">
+                                    <Plus size={14} />
+                                  </button>
+                                </form>
+                              </div>
+
+                              <div className="store-pick-grid">
+                                {turn.candidateStores.map((s) => {
+                                  const ticked = turn.tickedStoreIds.includes(s.store_id);
+                                  return (
+                                    <button
+                                      key={s.store_id}
+                                      type="button"
+                                      className={`store-pick-card ${ticked ? "ticked" : ""}`}
+                                      onClick={() => handleToggleStoreTick(s.store_id)}
+                                    >
+                                      <div className="store-pick-top">
+                                        <span className="store-pick-name">{s.name}</span>
+                                        <span className={`tick-box ${ticked ? "checked" : ""}`}>
+                                          {ticked && <Check size={11} strokeWidth={3} />}
+                                        </span>
+                                      </div>
+                                      <span className="store-pick-url">{s.store_id}</span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+
+                              {isLatest && (
+                                <div className="wizard-actions">
+                                  <button
+                                    type="button"
+                                    className="btn-wizard-next"
+                                    disabled={isRunning || turn.tickedStoreIds.length === 0}
+                                    onClick={() => {
+                                      const chosen = turn.candidateStores.filter((s) =>
+                                        turn.tickedStoreIds.includes(s.store_id)
+                                      );
+                                      runStep3(turn.intentData, chosen, turn.mustNotBe, {
+                                        apiKey: settings.apiKey,
+                                        modelId: settings.modelId,
+                                        append: false,
+                                      });
+                                    }}
+                                  >
+                                    <span>
+                                      Start Search ({turn.tickedStoreIds.length} stores)
+                                    </span>
+                                    <ArrowRight size={15} />
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {/* STEP 3: Live Parallel Scraping & Results */}
+                          {(turn.step === "scraping" || turn.step === "done") && (
+                            <>
+                              {Object.keys(turn.workers || {}).length > 0 ? (
+                                <ParallelColumns
+                                  workers={turn.workers}
+                                  selectedId={selectedWorkerId || selectedOffer?.store_id}
+                                  onSelectWorker={(w) => setSelectedWorkerId(w.store_id)}
+                                />
+                              ) : (
+                                <div className="yt-skel-grid-3" aria-busy="true">
+                                  {[0, 1, 2].map((i) => (
+                                    <div key={i} className="min-card skeleton-card">
+                                      <div className="min-card-pic yt-skel" />
+                                      <div className="min-card-top">
+                                        <div className="yt-skel yt-skel-line" style={{ width: "48%" }} />
+                                        <span className="yt-skel yt-skel-pill" />
+                                      </div>
+                                      <div className="yt-skel-stack">
+                                        <div className="yt-skel yt-skel-line" style={{ width: "92%" }} />
+                                        <div className="yt-skel yt-skel-line" style={{ width: "68%" }} />
+                                      </div>
+                                      <div className="min-card-price-row">
+                                        <div className="yt-skel yt-skel-price" />
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+
+                              {(turn.error || turn.done) && (
+                                <div className="bot-status-row">
+                                  <div className="bot-status-text">
+                                    {turn.error ? (
+                                      <span className="err-text">{turn.error}</span>
+                                    ) : turn.bestDeal && !turn.bestDeal.error ? (
+                                      String(turn.bestDeal.stock || "").toLowerCase().includes("out") ? (
+                                        <>
+                                          Found at <strong>{turn.bestDeal.store}</strong>{" "}
+                                          <span className="stock-pill out">Out of Stock</span>{" "}
+                                          <span className="mono-num">
+                                            {turn.currency}{" "}
+                                            {Number(turn.bestDeal.total_price).toLocaleString("en-US", {
+                                              maximumFractionDigits: 2,
+                                            })}
+                                          </span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          Best verified deal at <strong>{turn.bestDeal.store}</strong>{" "}
+                                          <span className="mono-num best-inline-price">
+                                            {turn.currency}{" "}
+                                            {Number(turn.bestDeal.total_price).toLocaleString("en-US", {
+                                              maximumFractionDigits: 2,
+                                            })}
+                                          </span>
+                                        </>
+                                      )
+                                    ) : turn.bestDeal?.error ? (
+                                      <span>{turn.bestDeal.error}</span>
+                                    ) : null}
+                                  </div>
+                                </div>
+                              )}
+
+                              {/* STEP 4: Search Remaining Unticked Stores in Same Chat */}
+                              {isLatest && turn.done && untickedStores.length > 0 && (
+                                <div className="remaining-stores-row">
+                                  <button
+                                    type="button"
+                                    className="btn-secondary sm"
+                                    disabled={isRunning}
+                                    onClick={() =>
+                                      runStep3(turn.intentData, untickedStores, turn.mustNotBe, {
+                                        apiKey: settings.apiKey,
+                                        modelId: settings.modelId,
+                                        append: true,
+                                      })
+                                    }
+                                  >
+                                    <Plus size={14} />
+                                    <span>
+                                      Search {untickedStores.length} more store
+                                      {untickedStores.length > 1 ? "s" : ""} (
+                                      {untickedStores.map((s) => s.name).join(", ")})
+                                    </span>
+                                  </button>
+                                </div>
+                              )}
+                            </>
+                          )}
                         </div>
                       );
                     })}
                   </div>
-
-                  {selectedStores.length > 0 && (
-                    <div className="active-stores-bar">
-                      <span className="stores-label">Using:</span>
-                      {selectedStores.map((s) => (
-                        <span key={s.store_id} className="store-chip">
-                          {s.name}
-                          <button
-                            type="button"
-                            onClick={() => handleToggleSelectedStore(s)}
-                            aria-label={`Remove ${s.name}`}
-                          >
-                            <X size={11} />
-                          </button>
-                        </span>
-                      ))}
-                    </div>
-                  )}
 
                   {renderChatInput()}
                 </>
               )}
             </section>
 
-            {/* ── RIGHT COLUMN (DEAL INSPECTOR OR STORE INSPECTOR) ── */}
-            {isStoreMode ? (
-              <StoreInspector
-                store={activeDiscoveredStore}
-                isSelected={Boolean(
-                  activeDiscoveredStore &&
-                    selectedStores.some((s) => s.store_id === activeDiscoveredStore.store_id)
-                )}
-                onToggleSelect={handleToggleSelectedStore}
-              />
-            ) : (
+            {/* ── RIGHT COLUMN: PRODUCT INSPECTOR (SHOWN AT SEARCH STAGE) ── */}
+            {showInspector && (
               <RightInspector
                 selected={selectedOffer}
-                isRunning={isRunning}
+                isRunning={isRunning && currentRun?.step === "scraping"}
                 workers={currentRun?.workers}
                 quantity={currentRun?.quantity || 1}
                 currency={currentRun?.currency || settings.currency || "LKR"}

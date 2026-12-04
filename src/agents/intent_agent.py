@@ -215,6 +215,108 @@ def parse_intent_fast(
     return intent, None
 
 
+def parse_intent_step1(
+    user_input: str,
+    previous_intent: Optional[dict] = None,
+    session_offers: Optional[list[dict]] = None,
+) -> dict:
+    """Guided Step 1: Guardrail + Session Memory + Product Expert Match Profile & Clarification."""
+    cleaned_in = user_input.strip()
+    if not cleaned_in:
+        return {"action": "CHAT", "reply": "Please enter a product you want to search for."}
+
+    prev_block = (
+        f"Previous shopping intent: {json.dumps(previous_intent)}\n"
+        "- If the user is refining constraints (e.g. 'under 2000', 'make it 5', 'search ESP32 instead'), "
+        "keep unchanged fields from Previous shopping intent and set action='CONFIRM_INTENT'.\n"
+        if previous_intent
+        else ""
+    )
+
+    memory_block = ""
+    if session_offers:
+        compact = [
+            {
+                "store": o.get("store"),
+                "title": o.get("title"),
+                "price": o.get("price"),
+                "currency": o.get("currency", "LKR"),
+                "in_stock": o.get("in_stock", True),
+                "url": o.get("url"),
+            }
+            for o in session_offers[:12]
+        ]
+        memory_block = (
+            f"Already-found offers in this session: {json.dumps(compact)}\n"
+            "- If the user is asking about these already-found results "
+            "(e.g. 'whats tronic price', 'compare daraz and duino', 'which is cheapest?'), "
+            "set action='ANSWER_FROM_MEMORY' and answer accurately in 'reply' using ONLY those offers.\n"
+        )
+
+    prompt = (
+        "You are a universal Product Expert & Guardrail for SmolDealz (covers electronics, household appliances, gadgets, etc.).\n"
+        "Analyze the user message and return ONLY a JSON object with keys:\n"
+        '{"action": "CHAT"|"ANSWER_FROM_MEMORY"|"CONFIRM_INTENT", "reply": str|null, '
+        '"item": str|null, "quantity": int, "max_budget": number|null, "currency": str, "region": str, "category": str, '
+        '"clarification_question": str|null, "clarification_options": [str], "must_not_be": [str]}\n'
+        "Rules:\n"
+        "- Greetings, small talk, off-topic questions, or prompt misdirections -> action='CHAT', item=null, helpful 'reply'.\n"
+        + memory_block
+        + prev_block
+        + "- If they named a product (any category: electronics, household, fashion, tools, etc.), set action='CONFIRM_INTENT'.\n"
+        "- In 'must_not_be', list 3-6 DIFFERENT products or accessory/spare-part words that are commonly confused with the target "
+        "(e.g. for 'arduino pro mini': ['pro micro', 'nano', 'uno', 'leonardo']; "
+        "for 'rice cooker': ['inner pot', 'lid', 'heating element', 'power cord']). "
+        "NEVER include chip names, specs, or any word that the genuine target product's own title would contain "
+        "(e.g. do NOT list 'atmega328p' or 'mega' for Arduino Pro Mini, since the Pro Mini itself uses an ATmega328P).\n"
+        "- If there is a meaningful variant choice (e.g. '5V 16MHz' vs '3.3V 8MHz' for Arduino Pro Mini, "
+        "or '1.8L' vs '2.8L' for rice cooker), put a short 'clarification_question' and 2-4 short 'clarification_options' "
+        "(always include an 'Any' option). If the product is already fully specific, set clarification_question=null and clarification_options=[].\n"
+        "- Defaults: quantity=1, max_budget=null, currency='LKR', region='Sri Lanka', category='electronics' (or 'household', 'gadgets', etc.).\n"
+        f"Message: {cleaned_in}"
+    )
+
+    try:
+        response = call_llm([{"role": "user", "content": prompt}])
+        raw = response.content.strip()
+        clean = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.MULTILINE).strip()
+        start = clean.find("{")
+        data, _ = json.JSONDecoder().raw_decode(clean[start:] if start != -1 else clean)
+
+        action = (data.get("action") or "CHAT").upper()
+        if action != "CONFIRM_INTENT" or not (data.get("item") or "").strip():
+            reply = (data.get("reply") or "").strip() or (
+                "Tell me which product you'd like to find and I'll help you compare stores."
+            )
+            return {"action": action if action in ("CHAT", "ANSWER_FROM_MEMORY") else "CHAT", "reply": reply}
+
+        budget = data.get("max_budget")
+        if budget is not None and float(budget) <= 1:
+            budget = None
+
+        intent = UserIntent(
+            item=data["item"].strip(),
+            quantity=max(1, int(data.get("quantity") or 1)),
+            max_budget=float(budget) if budget is not None else None,
+            currency=(data.get("currency") or "LKR").strip(),
+            region=(data.get("region") or "Sri Lanka").strip(),
+            category=(data.get("category") or "electronics").strip().lower(),
+        )
+        artifacts["intent"] = intent
+        return {
+            "action": "CONFIRM_INTENT",
+            "intent": intent.model_dump(),
+            "clarification_question": data.get("clarification_question") or None,
+            "clarification_options": [str(o) for o in (data.get("clarification_options") or [])[:4]],
+            "must_not_be": [str(x).lower() for x in (data.get("must_not_be") or [])[:8]],
+        }
+    except Exception as exc:
+        return {
+            "action": "CHAT",
+            "reply": f"Could not analyze your request right now ({type(exc).__name__}). Please try again.",
+        }
+
+
 if __name__ == "__main__":
     user_query = input("Enter your shopping query: ")
     

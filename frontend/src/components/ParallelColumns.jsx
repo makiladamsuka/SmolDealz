@@ -5,11 +5,14 @@ import WorkerColumnCard from "./WorkerColumnCard";
 const VISIBLE_COUNT = 3;
 
 function getSortRank(worker) {
-  if (worker.success === true) return 0;
-  if (worker.status === "extracting") return 1;
-  if (worker.status === "searching") return 2;
-  if (worker.status === "queued") return 3;
-  return 4;
+  if (worker.success === true) {
+    const isOut = worker.in_stock === false || (worker.stock && worker.stock.toLowerCase().includes("out"));
+    return isOut ? 1 : 0;
+  }
+  if (worker.status === "extracting") return 2;
+  if (worker.status === "searching") return 3;
+  if (worker.status === "queued") return 4;
+  return 5;
 }
 
 export default function ParallelColumns({ workers, selectedId, onSelectWorker }) {

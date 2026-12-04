@@ -1,38 +1,40 @@
-import { Globe, Home, Settings, ShoppingBag } from "lucide-react";
+import { Bookmark, Search, SlidersHorizontal } from "lucide-react";
+import BrandMark from "./BrandMark";
 
 export default function Sidebar({ activePage, onNavigate, savedCount, connected }) {
   return (
-    <aside className="sidebar">
-      <div className="sidebar-logo" title="SmolDealz">
-        S
-      </div>
+    <aside className="sidebar" aria-label="Sidebar">
+      <button
+        type="button"
+        className="sidebar-logo"
+        onClick={() => onNavigate("home")}
+        title="SmolDealz"
+        aria-label="SmolDealz Home"
+      >
+        <BrandMark size={18} />
+      </button>
 
-      <nav className="sidebar-dock" aria-label="Primary">
+      <nav className="sidebar-dock" aria-label="Primary navigation">
         <button
           type="button"
           className={`dock-btn ${activePage === "home" ? "active" : ""}`}
           onClick={() => onNavigate("home")}
-          title="Deal Finder"
+          title="Price Finder"
+          aria-label="Price Finder"
+          aria-current={activePage === "home" ? "page" : undefined}
         >
-          <Home size={17} strokeWidth={1.75} />
-        </button>
-
-        <button
-          type="button"
-          className={`dock-btn ${activePage === "stores" ? "active" : ""}`}
-          onClick={() => onNavigate("stores")}
-          title="Store Find"
-        >
-          <Globe size={17} strokeWidth={1.75} />
+          <Search size={17} strokeWidth={1.75} />
         </button>
 
         <button
           type="button"
           className={`dock-btn ${activePage === "saved" ? "active" : ""}`}
           onClick={() => onNavigate("saved")}
-          title="Saved Items"
+          title="Saved Deals"
+          aria-label={`Saved Deals${savedCount > 0 ? ` (${savedCount})` : ""}`}
+          aria-current={activePage === "saved" ? "page" : undefined}
         >
-          <ShoppingBag size={17} strokeWidth={1.75} />
+          <Bookmark size={17} strokeWidth={1.75} />
           {savedCount > 0 && <span className="dock-badge">{savedCount}</span>}
         </button>
 
@@ -41,14 +43,17 @@ export default function Sidebar({ activePage, onNavigate, savedCount, connected 
           className={`dock-btn ${activePage === "settings" ? "active" : ""}`}
           onClick={() => onNavigate("settings")}
           title="Settings"
+          aria-label="Settings"
+          aria-current={activePage === "settings" ? "page" : undefined}
         >
-          <Settings size={17} strokeWidth={1.75} />
+          <SlidersHorizontal size={17} strokeWidth={1.75} />
         </button>
       </nav>
 
       <div
         className="conn-pill"
-        title={connected ? "Backend Connected" : "Backend Disconnected"}
+        title={connected ? "Live Scraper Online" : "Backend Offline"}
+        aria-label={connected ? "Live Scraper Online" : "Backend Offline"}
       >
         <span className={`conn-dot ${connected ? "online" : "offline"}`} />
       </div>

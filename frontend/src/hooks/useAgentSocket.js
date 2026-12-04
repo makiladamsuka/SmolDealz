@@ -1,18 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 
-const INITIAL_STAGES = () => [
-  { id: "intent", step: 1, title: "Intent", status: "pending", detail: "Waiting...", data: null },
-  { id: "search", step: 2, title: "Stores", status: "pending", detail: "Waiting...", data: null },
-  { id: "evaluate", step: 3, title: "Best Deal", status: "pending", detail: "Waiting...", data: null },
-];
-
 export function useAgentSocket({ onRunComplete } = {}) {
   const [connected, setConnected] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
   const [turns, setTurns] = useState([]);
-
-  const [isDiscoveringStores, setIsDiscoveringStores] = useState(false);
-  const [discoveredStores, setDiscoveredStores] = useState([]);
 
   const wsRef = useRef(null);
   const turnsRef = useRef([]);
@@ -28,48 +19,39 @@ export function useAgentSocket({ onRunComplete } = {}) {
     ws.onclose = () => {
       setConnected(false);
       setIsRunning(false);
-      setIsDiscoveringStores(false);
     };
 
     ws.onmessage = (event) => {
       const ev = JSON.parse(event.data);
 
-      // Store Discovery events
-      if (ev.type === "stores_discovery_list") {
-        setDiscoveredStores(ev.stores || []);
-        return;
-      }
-      if (ev.type === "store_details") {
-        setDiscoveredStores((prev) => {
-          const idx = prev.findIndex((s) => s.store_id === ev.store_id);
-          if (idx === -1) return [...prev, ev];
-          const next = [...prev];
-          next[idx] = { ...next[idx], ...ev };
-          return next;
-        });
-        return;
-      }
-      if (ev.type === "store_discovery_complete") {
-        setIsDiscoveringStores(false);
-        return;
-      }
-
-      // Deal Finder turn events (update the latest turn)
       setTurns((prev) => {
         if (prev.length === 0) return prev;
         const updated = [...prev];
         const idx = updated.length - 1;
         const next = { ...updated[idx] };
 
-        if (ev.type === "stage") {
-          next.stages = next.stages.map((s) =>
-            s.id === ev.id
-              ? { ...s, status: ev.status, detail: ev.detail, data: ev.data ?? s.data }
-              : s
-          );
-          if (ev.id === "intent" && ev.status === "done" && ev.data) {
-            next.intentData = ev.data;
+        if (ev.type === "step1_result") {
+          setIsRunning(false);
+          if (ev.action === "CONFIRM_INTENT" && ev.intent) {
+            next.step = "confirm_intent";
+            next.intentData = ev.intent;
+            next.currency = ev.intent.currency || "LKR";
+            next.quantity = ev.intent.quantity || 1;
+            next.clarificationQuestion = ev.clarification_question || null;
+            next.clarificationOptions = ev.clarification_options || [];
+            next.mustNotBe = ev.must_not_be || [];
+          } else {
+            next.step = "chat";
+            next.reply = ev.reply || "Tell me what product you're looking for.";
+            next.done = true;
           }
+        } else if (ev.type === "step2_result") {
+          setIsRunning(false);
+          const stores = ev.stores || [];
+          next.step = "select_stores";
+          next.candidateStores = stores;
+          // Default top 4 stores pre-ticked
+          next.tickedStoreIds = stores.slice(0, 4).map((s) => s.store_id);
         } else if (ev.type === "stores_discovered") {
           const nextWorkers = { ...next.workers };
           for (const store of ev.stores || []) {
@@ -85,6 +67,7 @@ export function useAgentSocket({ onRunComplete } = {}) {
               currency: next.currency || "LKR",
               stock: null,
               product_url: null,
+              image_url: null,
               screenshot_url: null,
               error: null,
             };
@@ -96,14 +79,13 @@ export function useAgentSocket({ onRunComplete } = {}) {
             ...next.workers,
             [ev.store_id]: { ...existing, ...ev },
           };
-        } else if (ev.type === "log") {
-          next.logs = [...next.logs, ev.text];
         } else if (ev.type === "complete") {
+          next.step = "done";
           next.bestDeal = ev.best_deal;
           next.offers = ev.offers || [];
           next.reply = ev.reply || null;
-          next.currency = ev.currency || "LKR";
-          next.quantity = ev.quantity || 1;
+          next.currency = ev.currency || next.currency || "LKR";
+          next.quantity = ev.quantity || next.quantity || 1;
           next.done = true;
           setIsRunning(false);
           if (!ev.reply) {
@@ -111,9 +93,9 @@ export function useAgentSocket({ onRunComplete } = {}) {
           }
         } else if (ev.type === "error") {
           next.error = ev.message;
+          next.step = "done";
           next.done = true;
           setIsRunning(false);
-          setIsDiscoveringStores(false);
         }
 
         updated[idx] = next;
@@ -124,15 +106,13 @@ export function useAgentSocket({ onRunComplete } = {}) {
     return () => ws.close();
   }, []);
 
-  const sendQuery = (query, { selectedStores = [], apiKey = "", modelId = "" } = {}) => {
+  const runStep1 = (query, { apiKey = "", modelId = "" } = {}) => {
     const text = query.trim();
     if (!text || isRunning || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
       return;
     }
 
-    // Grab latest parsed intent in this session so follow-ups keep context
     const lastIntentTurn = [...turnsRef.current].reverse().find((t) => t.intentData);
-
     setIsRunning(true);
     setTurns((prev) => [
       ...prev,
@@ -140,10 +120,15 @@ export function useAgentSocket({ onRunComplete } = {}) {
         id: Date.now().toString(),
         query: text,
         createdAt: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+        step: "analyzing",
         intentData: null,
-        stages: INITIAL_STAGES(),
+        clarificationQuestion: null,
+        clarificationOptions: [],
+        mustNotBe: [],
+        candidateStores: [],
+        tickedStoreIds: [],
+        scrapedStoreIds: [],
         workers: {},
-        logs: [],
         bestDeal: null,
         offers: [],
         reply: null,
@@ -156,30 +141,70 @@ export function useAgentSocket({ onRunComplete } = {}) {
 
     wsRef.current.send(
       JSON.stringify({
-        type: "start",
+        type: "step1_intent",
         query: text,
         previous_intent: lastIntentTurn?.intentData || null,
-        selected_stores: selectedStores.length > 0 ? selectedStores : null,
         api_key: apiKey || null,
         model_id: modelId || null,
       })
     );
   };
 
-  const discoverStores = (query, { region = "Sri Lanka", apiKey = "", modelId = "" } = {}) => {
-    const text = query.trim();
-    if (!text || isDiscoveringStores || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-      return;
-    }
+  const updateLatestTurn = (updater) => {
+    setTurns((prev) => {
+      if (prev.length === 0) return prev;
+      const updated = [...prev];
+      updated[updated.length - 1] = updater(updated[updated.length - 1]);
+      return updated;
+    });
+  };
 
-    setIsDiscoveringStores(true);
-    setDiscoveredStores([]);
+  const runStep2 = (intentData, { apiKey = "", modelId = "" } = {}) => {
+    if (isRunning || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+    setIsRunning(true);
+    updateLatestTurn((t) => ({ ...t, step: "finding_stores", intentData }));
 
     wsRef.current.send(
       JSON.stringify({
-        type: "discover_stores",
-        query: text,
-        region,
+        type: "step2_stores",
+        intent: intentData,
+        api_key: apiKey || null,
+        model_id: modelId || null,
+      })
+    );
+  };
+
+  const runStep3 = (
+    intentData,
+    selectedStores,
+    mustNotBe = [],
+    { apiKey = "", modelId = "", append = false } = {}
+  ) => {
+    if (
+      isRunning ||
+      !selectedStores?.length ||
+      !wsRef.current ||
+      wsRef.current.readyState !== WebSocket.OPEN
+    ) {
+      return;
+    }
+
+    setIsRunning(true);
+    const newlyScrapedIds = selectedStores.map((s) => s.store_id);
+    updateLatestTurn((t) => ({
+      ...t,
+      step: "scraping",
+      done: false,
+      scrapedStoreIds: Array.from(new Set([...(t.scrapedStoreIds || []), ...newlyScrapedIds])),
+    }));
+
+    wsRef.current.send(
+      JSON.stringify({
+        type: "step3_scrape",
+        intent: intentData,
+        selected_stores: selectedStores,
+        must_not_be: mustNotBe,
+        append,
         api_key: apiKey || null,
         model_id: modelId || null,
       })
@@ -199,11 +224,11 @@ export function useAgentSocket({ onRunComplete } = {}) {
     isRunning,
     turns,
     currentRun: turns[turns.length - 1] || null,
-    sendQuery,
+    runStep1,
+    runStep2,
+    runStep3,
+    updateLatestTurn,
     resetRun,
     loadSavedRun,
-    isDiscoveringStores,
-    discoveredStores,
-    discoverStores,
   };
 }

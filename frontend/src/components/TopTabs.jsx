@@ -1,4 +1,4 @@
-import { Globe, History, Plus, Sparkles } from "lucide-react";
+import { Clock, Plus, Search } from "lucide-react";
 
 export default function TopTabs({
   activeTab,
@@ -8,38 +8,34 @@ export default function TopTabs({
   onNewChat,
 }) {
   return (
-    <div className="top-tabs">
+    <header className="top-tabs" role="tablist" aria-label="Workspace views">
       <button
         type="button"
+        role="tab"
+        aria-selected={activeTab === "chat"}
         className={`tab-btn ${activeTab === "chat" ? "active" : ""}`}
         onClick={() => onSelectTab("chat")}
       >
-        <Sparkles size={14} strokeWidth={2} className="tab-spark" />
-        <span className="tab-label">{activeTitle || "Deal Finder"}</span>
-      </button>
-
-      <button
-        type="button"
-        className={`tab-btn ${activeTab === "stores" ? "active" : ""}`}
-        onClick={() => onSelectTab("stores")}
-      >
-        <Globe size={14} strokeWidth={1.75} />
-        <span>Store Find</span>
+        <Search size={14} strokeWidth={1.85} className="tab-icon" />
+        <span className="tab-label">{activeTitle || "Price Finder"}</span>
       </button>
 
       <button type="button" className="tab-btn" onClick={onNewChat}>
-        <Plus size={14} strokeWidth={1.75} />
-        <span>New Chat</span>
+        <Plus size={14} strokeWidth={1.85} />
+        <span>New Search</span>
       </button>
 
       <button
         type="button"
+        role="tab"
+        aria-selected={activeTab === "history"}
         className={`tab-btn ${activeTab === "history" ? "active" : ""}`}
         onClick={() => onSelectTab("history")}
       >
-        <History size={14} strokeWidth={1.75} />
-        <span>History{historyCount > 0 ? ` (${historyCount})` : ""}</span>
+        <Clock size={14} strokeWidth={1.85} />
+        <span>History</span>
+        {historyCount > 0 && <span className="tab-count">{historyCount}</span>}
       </button>
-    </div>
+    </header>
   );
 }

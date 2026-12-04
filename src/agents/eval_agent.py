@@ -192,7 +192,32 @@ def evaluate_offers_fast() -> BestDeal | dict:
     item, qty, max_budget, _ = _intent_params()
     eligible = _build_eligible_offers()
     if not eligible:
-        err = {"error": f"No eligible in-stock offers found for '{item}' (qty={qty})."}
+        # Still surface the cheapest Out-of-Stock match so the user sees the product & its OOS status
+        oos_offers = [
+            o for o in artifacts.get("offers", [])
+            if (o.price if hasattr(o, "price") else o.get("price", 0.0)) > 0
+            and not (o.in_stock if hasattr(o, "in_stock") else o.get("in_stock", True))
+        ]
+        if oos_offers:
+            oos_offers.sort(key=lambda o: o.price if hasattr(o, "price") else o.get("price", 0.0))
+            o = oos_offers[0]
+            unit_price = o.price if hasattr(o, "price") else o["price"]
+            store_name = o.store if hasattr(o, "store") else o["store"]
+            deal = BestDeal(
+                matched_item=o.title if hasattr(o, "title") else o.get("title", item),
+                store=store_name,
+                unit_price=unit_price,
+                total_price=round(unit_price * qty, 2),
+                stock="Out of Stock",
+                url=o.url if hasattr(o, "url") else o["url"],
+                reasoning=f"Found at {store_name}, but this item is currently Out of Stock.",
+                image_url=o.image_url if hasattr(o, "image_url") else o.get("image_url"),
+                screenshot_path=o.screenshot_path if hasattr(o, "screenshot_path") else o.get("screenshot_path"),
+            )
+            artifacts["best_deal"] = deal
+            return deal
+
+        err = {"error": f"No matching offers found for '{item}' (qty={qty})."}
         artifacts["best_deal"] = err
         return err
 
@@ -247,6 +272,7 @@ def evaluate_offers_fast() -> BestDeal | dict:
     o = artifacts["offers"][chosen_idx]
     unit_price = o.price if hasattr(o, "price") else o["price"]
     stock_qty = o.stock_quantity if hasattr(o, "stock_quantity") else o.get("stock_quantity")
+    image_url = o.image_url if hasattr(o, "image_url") else o.get("image_url")
     screenshot_path = o.screenshot_path if hasattr(o, "screenshot_path") else o.get("screenshot_path")
     deal = BestDeal(
         matched_item=o.title if hasattr(o, "title") else o.get("title", item),
@@ -256,6 +282,7 @@ def evaluate_offers_fast() -> BestDeal | dict:
         stock=stock_qty if stock_qty is not None else "In Stock",
         url=o.url if hasattr(o, "url") else o["url"],
         reasoning=reasoning,
+        image_url=image_url,
         screenshot_path=screenshot_path,
     )
     artifacts["best_deal"] = deal

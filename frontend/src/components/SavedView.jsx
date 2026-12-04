@@ -1,4 +1,9 @@
-import { ExternalLink, Trash2 } from "lucide-react";
+import { ArrowUpRight, Bookmark, Trash2 } from "lucide-react";
+
+function formatPrice(val) {
+  if (val == null || Number.isNaN(Number(val))) return "—";
+  return Number(val).toLocaleString("en-US", { maximumFractionDigits: 2 });
+}
 
 export default function SavedView({ items, onRemove }) {
   const total = items.reduce((sum, item) => sum + (Number(item.price) || 0), 0);
@@ -7,21 +12,26 @@ export default function SavedView({ items, onRemove }) {
     <div className="full-panel">
       <div className="panel-head">
         <div>
-          <h2>Saved Items</h2>
-          <p className="muted">Stored locally in your browser</p>
+          <h2>Saved Deals</h2>
+          <p className="muted">Stored locally in this browser</p>
         </div>
         {items.length > 0 && (
           <div className="panel-total">
             <span>Est. Total</span>
-            <strong>LKR {Math.round(total * 100) / 100}</strong>
+            <strong className="mono-num">LKR {formatPrice(total)}</strong>
           </div>
         )}
       </div>
 
       {items.length === 0 ? (
         <div className="panel-empty">
-          No saved items yet. Click <strong>Save</strong> on any product in the
-          inspector to add it here.
+          <div className="inspector-empty-icon">
+            <Bookmark size={20} strokeWidth={1.6} />
+          </div>
+          <div>
+            No saved deals yet. Click <strong>Save Deal</strong> in the product
+            inspector to bookmark an offer.
+          </div>
         </div>
       ) : (
         <div className="saved-grid">
@@ -33,20 +43,21 @@ export default function SavedView({ items, onRemove }) {
                   type="button"
                   className="icon-sq sm"
                   onClick={() => onRemove(item.url)}
-                  title="Remove"
+                  title="Remove saved item"
+                  aria-label={`Remove ${item.title}`}
                 >
-                  <Trash2 size={13} />
+                  <Trash2 size={13} strokeWidth={1.75} />
                 </button>
               </div>
               <div className="saved-title">{item.title}</div>
               {item.snippet && <div className="saved-specs">{item.snippet}</div>}
               <div className="saved-foot">
-                <strong>
-                  {item.currency || "LKR"} {item.price}
+                <strong className="mono-num">
+                  {item.currency || "LKR"} {formatPrice(item.price)}
                 </strong>
                 {item.url && (
                   <a href={item.url} target="_blank" rel="noreferrer">
-                    Open <ExternalLink size={12} />
+                    Open <ArrowUpRight size={13} strokeWidth={1.85} />
                   </a>
                 )}
               </div>

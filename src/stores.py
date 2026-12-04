@@ -14,7 +14,7 @@ SEED_STORES_BY_REGION: dict[str, List[DiscoveredStore]] = {
             name="Tronic.lk",
             url="https://tronic.lk",
             reason="Major Sri Lankan electronics & robotics component supplier",
-            search_url_template="https://tronic.lk/shop/products?query={query}",
+            search_url_template="https://tronic.lk/shop/products?page=1&sorting=name-asc&query={query}",
         ),
         DiscoveredStore(
             name="Duino.lk",

@@ -13,11 +13,20 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from src.agents.intent_agent import set_clarification_mode
+from src.agents.eval_agent import evaluate_offers_fast
+from src.agents.intent_agent import parse_intent_step1, set_clarification_mode
 from src.agents.model import set_llm_override
-from src.run import run
-from src.scraper import discover_stores_with_details_async, run_async
-from src.state import set_emitter
+from src.run import _serialize, run
+from src.schemas import DiscoveredStore, UserIntent
+from src.scraper import (
+    discover_stores_step2_async,
+    discover_stores_with_details_async,
+    run_async,
+    scrape_all_stores_async,
+    set_reject_terms,
+)
+from src.state import artifacts, reset_artifacts, set_emitter
+from src.stores import get_seed_stores
 
 app = FastAPI(title="SmolDealz API")
 
@@ -38,6 +47,22 @@ app.add_middleware(
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/api/stores")
+def list_default_stores(region: str = "Sri Lanka"):
+    from urllib.parse import urlparse
+    stores = get_seed_stores(region)
+    return {
+        "stores": [
+            {
+                "store_id": urlparse(s.url).netloc.lower().removeprefix("www.") or s.name.lower(),
+                "name": s.name,
+                "base_url": s.url,
+            }
+            for s in stores
+        ]
+    }
 
 
 async def _stream_thread_job(
@@ -118,6 +143,114 @@ async def websocket_endpoint(websocket: WebSocket):
                         set_clarification_mode(interactive=True)
 
                 await _stream_thread_job(websocket, loop, run_deal_job)
+
+            elif msg_type == "step1_intent":
+                if not query:
+                    await websocket.send_json({"type": "error", "message": "Query cannot be empty."})
+                    continue
+
+                api_key = msg.get("api_key")
+                model_id = msg.get("model_id")
+                previous_intent = msg.get("previous_intent")
+                current_session_offers = list(session_offers)
+
+                def run_step1_job(emit: Callable[[dict[str, Any]], None]) -> None:
+                    set_llm_override(api_key=api_key, model_id=model_id)
+                    try:
+                        res = parse_intent_step1(
+                            query,
+                            previous_intent=previous_intent,
+                            session_offers=current_session_offers,
+                        )
+                        emit({"type": "step1_result", **res})
+                    finally:
+                        set_llm_override(None, None)
+
+                await _stream_thread_job(websocket, loop, run_step1_job)
+
+            elif msg_type == "step2_stores":
+                intent_dict = msg.get("intent") or {}
+                item_name = (intent_dict.get("item") or query or "").strip()
+                region = (intent_dict.get("region") or "Sri Lanka").strip()
+                category = (intent_dict.get("category") or "electronics").strip()
+                api_key = msg.get("api_key")
+                model_id = msg.get("model_id")
+
+                def run_step2_job(emit: Callable[[dict[str, Any]], None]) -> None:
+                    set_llm_override(api_key=api_key, model_id=model_id)
+                    try:
+                        stores = run_async(
+                            discover_stores_step2_async(
+                                item=item_name,
+                                region=region,
+                                category=category,
+                                max_stores=6,
+                            )
+                        )
+                        emit({"type": "step2_result", "stores": stores})
+                    finally:
+                        set_llm_override(None, None)
+
+                await _stream_thread_job(websocket, loop, run_step2_job)
+
+            elif msg_type == "step3_scrape":
+                intent_dict = msg.get("intent") or {}
+                selected_stores = msg.get("selected_stores") or []
+                must_not_be = msg.get("must_not_be") or []
+                append_mode = bool(msg.get("append", False))
+                api_key = msg.get("api_key")
+                model_id = msg.get("model_id")
+
+                def run_step3_job(emit: Callable[[dict[str, Any]], None]) -> None:
+                    set_emitter(emit)
+                    set_llm_override(api_key=api_key, model_id=model_id)
+                    set_reject_terms(must_not_be)
+                    try:
+                        if not append_mode:
+                            reset_artifacts()
+                        intent_obj = UserIntent(**intent_dict)
+                        artifacts["intent"] = intent_obj
+                        artifacts["stores"] = [
+                            DiscoveredStore(
+                                name=s.get("name") or s.get("store_id") or "Store",
+                                url=s.get("base_url") or s.get("url") or "",
+                                reason=s.get("reason") or "Selected by user",
+                                search_url_template=s.get("search_url_template"),
+                            )
+                            for s in selected_stores
+                            if (s.get("base_url") or s.get("url"))
+                        ]
+                        run_async(
+                            scrape_all_stores_async(
+                                item=intent_obj.item,
+                                region=intent_obj.region,
+                            )
+                        )
+                        offers = artifacts.get("offers", [])
+                        if not offers:
+                            deal = {"error": f"No offers found for '{intent_obj.item}' in '{intent_obj.region}'."}
+                            artifacts["best_deal"] = deal
+                        else:
+                            deal = evaluate_offers_fast()
+
+                        serialized_offers = _serialize(offers)
+                        if serialized_offers:
+                            session_offers.clear()
+                            session_offers.extend(serialized_offers)
+
+                        emit({
+                            "type": "complete",
+                            "best_deal": _serialize(deal),
+                            "offers": serialized_offers,
+                            "currency": intent_obj.currency,
+                            "quantity": intent_obj.quantity,
+                        })
+                    finally:
+                        set_reject_terms(None)
+                        set_llm_override(None, None)
+                        set_emitter(None)
+
+                await _stream_thread_job(websocket, loop, run_step3_job)
 
             elif msg_type == "discover_stores":
                 if not query:

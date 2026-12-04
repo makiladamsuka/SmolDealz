@@ -1,4 +1,4 @@
-import { Eye, EyeOff, Trash2 } from "lucide-react";
+import { Eye, EyeOff, Globe, KeyRound, Trash2 } from "lucide-react";
 import { useState } from "react";
 
 const MODEL_OPTIONS = [
@@ -24,17 +24,21 @@ export default function SettingsView({
         <div>
           <h2>Settings</h2>
           <p className="muted">
-            Bring your own API key (stored only in your browser) and configure defaults.
+            Configure your own model key (kept strictly in local browser storage) and search defaults.
           </p>
         </div>
         <span className={`status-chip ${connected ? "online" : "offline"}`}>
-          {connected ? "Backend Connected" : "Backend Offline"}
+          <span className={`conn-dot inline ${connected ? "online" : "offline"}`} />
+          <span>{connected ? "Backend Online" : "Backend Offline"}</span>
         </span>
       </div>
 
       <div className="settings-grid">
         <div className="settings-card">
-          <h3>AI Model & API Key (BYOK)</h3>
+          <div className="settings-card-head">
+            <KeyRound size={16} strokeWidth={1.75} />
+            <h3>Model &amp; API Key (BYOK)</h3>
+          </div>
 
           <label className="field-label">
             Model
@@ -56,25 +60,29 @@ export default function SettingsView({
             <div className="password-row">
               <input
                 type={showKey ? "text" : "password"}
-                className="field-input"
+                className="field-input mono-input"
                 value={settings.apiKey}
                 onChange={(e) => onUpdateSettings({ apiKey: e.target.value })}
-                placeholder="Paste your key (never saved to server)"
+                placeholder="Paste key (never persisted to server)"
               />
               <button
                 type="button"
                 className="icon-sq"
                 onClick={() => setShowKey((v) => !v)}
                 title={showKey ? "Hide key" : "Show key"}
+                aria-label={showKey ? "Hide API key" : "Show API key"}
               >
-                {showKey ? <EyeOff size={15} /> : <Eye size={15} />}
+                {showKey ? <EyeOff size={15} strokeWidth={1.75} /> : <Eye size={15} strokeWidth={1.75} />}
               </button>
             </div>
           </label>
         </div>
 
         <div className="settings-card">
-          <h3>Search Defaults</h3>
+          <div className="settings-card-head">
+            <Globe size={16} strokeWidth={1.75} />
+            <h3>Search Defaults</h3>
+          </div>
 
           <label className="field-label">
             Default Region
@@ -90,7 +98,7 @@ export default function SettingsView({
             Default Currency
             <input
               type="text"
-              className="field-input"
+              className="field-input mono-input"
               value={settings.currency}
               onChange={(e) => onUpdateSettings({ currency: e.target.value })}
             />
@@ -98,12 +106,12 @@ export default function SettingsView({
 
           <div className="settings-actions">
             <button type="button" className="btn-secondary" onClick={onClearHistory}>
-              <Trash2 size={14} />
+              <Trash2 size={14} strokeWidth={1.75} />
               <span>Clear History</span>
             </button>
             <button type="button" className="btn-secondary" onClick={onClearSaved}>
-              <Trash2 size={14} />
-              <span>Clear Saved Items</span>
+              <Trash2 size={14} strokeWidth={1.75} />
+              <span>Clear Saved</span>
             </button>
           </div>
         </div>

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowRight, ArrowUp, ArrowUpRight, Check, Minus, Plus, X } from "lucide-react";
+import { flushSync } from "react-dom";
+import { AlertCircle, ArrowRight, ArrowUp, Check, Minus, Plus, SlidersHorizontal, X } from "lucide-react";
 import { useAgentSocket } from "./hooks/useAgentSocket";
 import Sidebar from "./components/Sidebar";
 import TopTabs from "./components/TopTabs";
@@ -9,12 +10,6 @@ import SavedView from "./components/SavedView";
 import HistoryView from "./components/HistoryView";
 import SettingsView from "./components/SettingsView";
 import "./App.css";
-
-const QUICK_PROMPTS = [
-  "arduino pro mini",
-  "3 mg90 servo motors in Sri Lanka under Rs. 3500",
-  "1.8L rice cooker in Sri Lanka",
-];
 
 function loadLS(key, fallback) {
   try {
@@ -34,6 +29,7 @@ export default function App() {
 
   const [savedItems, setSavedItems] = useState(() => loadLS("smoldealz_saved", []));
   const [history, setHistory] = useState(() => loadLS("smoldealz_history", []));
+  const [theme, setTheme] = useState(() => loadLS("smoldealz_theme", "light"));
   const [settings, setSettings] = useState(() =>
     loadLS("smoldealz_settings", {
       apiKey: "",
@@ -42,6 +38,56 @@ export default function App() {
       currency: "LKR",
     })
   );
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    localStorage.setItem("smoldealz_theme", JSON.stringify(theme));
+  }, [theme]);
+
+  const handleToggleTheme = (e) => {
+    const nextTheme = theme === "dark" ? "light" : "dark";
+    const prefersReduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+
+    if (!document.startViewTransition || prefersReduced) {
+      document.documentElement.setAttribute("data-theme", nextTheme);
+      setTheme(nextTheme);
+      return;
+    }
+
+    const rect = e?.currentTarget?.getBoundingClientRect();
+    const x = rect ? rect.left + rect.width / 2 : 30;
+    const y = rect ? rect.top + rect.height / 2 : window.innerHeight - 30;
+    const endRadius = Math.hypot(
+      Math.max(x, window.innerWidth - x),
+      Math.max(y, window.innerHeight - y)
+    );
+
+    const transition = document.startViewTransition(() => {
+      document.documentElement.classList.add("theme-switching");
+      document.documentElement.setAttribute("data-theme", nextTheme);
+      flushSync(() => setTheme(nextTheme));
+    });
+
+    transition.finished.finally(() => {
+      document.documentElement.classList.remove("theme-switching");
+    });
+
+    transition.ready.then(() => {
+      document.documentElement.animate(
+        {
+          clipPath: [
+            `circle(0px at ${x}px ${y}px)`,
+            `circle(${endRadius}px at ${x}px ${y}px)`,
+          ],
+        },
+        {
+          duration: 500,
+          easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+          pseudoElement: "::view-transition-new(root)",
+        }
+      );
+    });
+  };
 
   useEffect(() => {
     localStorage.setItem("smoldealz_saved", JSON.stringify(savedItems));
@@ -95,14 +141,27 @@ export default function App() {
       if (prev.some((i) => i.url === url)) {
         return prev.filter((i) => i.url !== url);
       }
+      const rawProof = offer.screenshot_url || offer.screenshot_path || "";
+      let proofUrl = "";
+      if (rawProof) {
+        if (rawProof.startsWith("http")) proofUrl = rawProof;
+        else if (rawProof.startsWith("/screenshots/")) proofUrl = `http://localhost:8000${rawProof}`;
+        else {
+          const fname = rawProof.replace(/\\/g, "/").split("/").pop();
+          if (fname) proofUrl = `http://localhost:8000/screenshots/${fname}`;
+        }
+      }
       return [
         {
           url,
+          shortTitle: currentRun?.intentData?.item || currentRun?.query || "",
           title: offer.matched_item || offer.title,
           store: offer.store || offer.name,
           price: offer.unit_price ?? offer.price,
           currency: offer.currency || currentRun?.currency || settings.currency || "LKR",
-          snippet: offer.snippet || offer.reasoning || "",
+          imageUrl: offer.image_url || "",
+          proofUrl,
+          stock: offer.stock != null ? String(offer.stock) : "",
         },
         ...prev,
       ];
@@ -120,15 +179,24 @@ export default function App() {
 
   const handlePickClarification = (turn, opt) => {
     const isAny = opt.toLowerCase() === "any";
-    const baseItem = turn.intentData?.item || turn.query;
-    const refinedItem = isAny
-      ? baseItem
-      : baseItem.toLowerCase().includes(opt.toLowerCase())
-      ? baseItem
-      : `${baseItem} ${opt}`;
+    const originalBase = turn.baseItem || turn.intentData?.item || turn.query;
+    let refinedItem = originalBase;
+    if (!isAny) {
+      const baseLower = originalBase.toLowerCase();
+      const optLower = opt.toLowerCase();
+      if (optLower.includes(baseLower)) {
+        // Chip already includes the full product name (e.g. "Arduino Mega 2560")
+        refinedItem = opt;
+      } else if (baseLower.includes(optLower)) {
+        refinedItem = originalBase;
+      } else {
+        refinedItem = `${originalBase} ${opt}`;
+      }
+    }
     const updatedIntent = { ...turn.intentData, item: refinedItem };
     updateLatestTurn((t) => ({
       ...t,
+      baseItem: originalBase,
       intentData: updatedIntent,
       selectedClarification: opt,
     }));
@@ -205,7 +273,8 @@ export default function App() {
           if (page === "home") setActiveTab("chat");
         }}
         savedCount={savedItems.length}
-        connected={connected}
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
       />
 
       <div className="workspace">
@@ -217,6 +286,7 @@ export default function App() {
           }}
           activeTitle={currentRun?.intentData?.item || currentRun?.query}
           historyCount={history.length}
+          showNewSearch={!isEmptyCenter}
           onNewChat={() => {
             resetRun();
             setSelectedWorkerId(null);
@@ -280,30 +350,13 @@ export default function App() {
                 <div className="center-hero">
                   <div className="hero-kicker">
                     <span className="kicker-dot" />
-                    <span>01 VERIFY · 02 SELECT STORES · 03 LIVE PROOF</span>
+                    <span>01 SPECIFY · 02 PICK STORES · 03 BEST DEAL</span>
                   </div>
                   <h1>
                     Compare live prices across local stores.
                   </h1>
 
                   <div className="center-input-wrap">{renderChatInput()}</div>
-
-                  <div className="prompt-chips">
-                    {QUICK_PROMPTS.map((q) => (
-                      <button
-                        key={q}
-                        type="button"
-                        className="prompt-chip"
-                        onClick={() =>
-                          runStep1(q, { apiKey: settings.apiKey, modelId: settings.modelId })
-                        }
-                        disabled={!connected}
-                      >
-                        <span>{q}</span>
-                        <ArrowUpRight size={13} strokeWidth={1.85} className="chip-arrow" />
-                      </button>
-                    ))}
-                  </div>
                 </div>
               ) : (
                 <>
@@ -334,6 +387,35 @@ export default function App() {
                                 <div className="yt-skel yt-skel-pill" style={{ width: 88, height: 26 }} />
                                 <div className="yt-skel yt-skel-pill" style={{ width: 64, height: 26 }} />
                               </div>
+                            </div>
+                          )}
+
+                          {/* Error Banner (e.g. 429 Quota / Auth Error) */}
+                          {turn.step === "error" && (
+                            <div className="error-banner-card" role="alert">
+                              <div className="error-banner-head">
+                                <AlertCircle size={18} strokeWidth={2} />
+                                <span>
+                                  {turn.errorCode === "QUOTA_EXCEEDED"
+                                    ? "API Quota Exceeded"
+                                    : turn.errorCode === "AUTH_ERROR"
+                                    ? "API Key Error"
+                                    : "Request Failed"}
+                                </span>
+                              </div>
+                              <p className="error-banner-msg">{turn.error}</p>
+                              {(turn.errorCode === "QUOTA_EXCEEDED" || turn.errorCode === "AUTH_ERROR") && (
+                                <div className="error-banner-actions">
+                                  <button
+                                    type="button"
+                                    className="btn-wizard-next"
+                                    onClick={() => setActivePage("settings")}
+                                  >
+                                    <SlidersHorizontal size={14} strokeWidth={2} />
+                                    <span>Open Settings</span>
+                                  </button>
+                                </div>
+                              )}
                             </div>
                           )}
 

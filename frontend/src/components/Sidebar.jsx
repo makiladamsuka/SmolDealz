@@ -1,7 +1,9 @@
-import { Bookmark, Search, SlidersHorizontal } from "lucide-react";
+import { Bookmark, Moon, Search, SlidersHorizontal, Sun } from "lucide-react";
 import BrandMark from "./BrandMark";
 
-export default function Sidebar({ activePage, onNavigate, savedCount, connected }) {
+export default function Sidebar({ activePage, onNavigate, savedCount, theme, onToggleTheme }) {
+  const isDark = theme === "dark";
+
   return (
     <aside className="sidebar" aria-label="Sidebar">
       <button
@@ -11,7 +13,7 @@ export default function Sidebar({ activePage, onNavigate, savedCount, connected 
         title="SmolDealz"
         aria-label="SmolDealz Home"
       >
-        <BrandMark size={18} />
+        <BrandMark size={24} />
       </button>
 
       <nav className="sidebar-dock" aria-label="Primary navigation">
@@ -50,13 +52,15 @@ export default function Sidebar({ activePage, onNavigate, savedCount, connected 
         </button>
       </nav>
 
-      <div
-        className="conn-pill"
-        title={connected ? "Live Scraper Online" : "Backend Offline"}
-        aria-label={connected ? "Live Scraper Online" : "Backend Offline"}
+      <button
+        type="button"
+        className="theme-toggle-btn"
+        onClick={(e) => onToggleTheme(e)}
+        title={isDark ? "Switch to Light Mode" : "Switch to Dark Mode"}
+        aria-label={isDark ? "Switch to Light Mode" : "Switch to Dark Mode"}
       >
-        <span className={`conn-dot ${connected ? "online" : "offline"}`} />
-      </div>
+        {isDark ? <Sun size={17} strokeWidth={1.85} /> : <Moon size={17} strokeWidth={1.85} />}
+      </button>
     </aside>
   );
 }

@@ -46,8 +46,9 @@ _STORE_CACHE_TTL_SECONDS = 24 * 3600
 _STEALTH = Stealth()
 
 # Concurrency controls
-MAX_CONCURRENT_STORES = 4
+MAX_CONCURRENT_STORES = 6
 MAX_PRODUCTS_PER_STORE = 1
+STORE_WORKER_TIMEOUT_SECONDS = 45.0
 
 # Non-product URL path fragments to exclude from candidate product links
 _NON_PRODUCT_URL_PATTERNS = (
@@ -179,19 +180,110 @@ Rules:
         return []
 
 
-def _discover_stores_via_search(item: str, region: str = "Sri Lanka", count: int = 3) -> list[dict]:
-    query = f'"{item}" price {region}'
-    excluded = {
-        "youtube.com", "facebook.com", "reddit.com", "wikipedia.org",
-        "github.com", "medium.com", "linkedin.com", "quora.com", "instagram.com",
-        "pinterest.com", "dictionary.cambridge.org", "merriam-webster.com",
-        "wiktionary.org", "britannica.com",
+def _region_to_gl(region: str = "Sri Lanka") -> str:
+    r = (region or "").strip().lower()
+    mapping = {
+        "sri lanka": "lk",
+        "india": "in",
+        "united kingdom": "gb",
+        "uk": "gb",
+        "united states": "us",
+        "usa": "us",
+        "australia": "au",
+        "canada": "ca",
+        "singapore": "sg",
     }
+    return mapping.get(r, "lk" if "lanka" in r else "us")
+
+
+def _serper_search_sync(query: str, num: int = 12, gl: str = "lk") -> list[dict]:
+    """Fast Google Search via Serper.dev API (~300ms). Returns DDGS-compatible dicts or [] if unset/failed."""
+    api_key = os.getenv("SERPER_API_KEY", "").strip()
+    if not api_key:
+        return []
+    try:
+        resp = httpx.post(
+            "https://google.serper.dev/search",
+            headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
+            json={"q": query, "num": num, "gl": gl},
+            timeout=6.0,
+        )
+        if resp.status_code != 200:
+            return []
+        organic = resp.json().get("organic") or []
+        return [
+            {
+                "title": (r.get("title") or "").strip(),
+                "href": (r.get("link") or "").strip(),
+                "body": (r.get("snippet") or "").strip(),
+            }
+            for r in organic
+            if r.get("link")
+        ]
+    except Exception as e:
+        print(f"⚠️  Serper Google Search failed: {e}")
+        return []
+
+
+async def _search_serper_site_async(
+    client: httpx.AsyncClient,
+    store: DiscoveredStore,
+    search_query: str,
+    gl: str = "lk",
+) -> list[dict]:
+    """Tier 0 Google Fast Path: site:<domain> search via Serper.dev (~300ms, zero browser launch)."""
+    api_key = os.getenv("SERPER_API_KEY", "").strip()
+    if not api_key:
+        return []
+    domain = urlparse(store.url).netloc.lower().removeprefix("www.")
+    if not domain:
+        return []
+    try:
+        resp = await client.post(
+            "https://google.serper.dev/search",
+            headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
+            json={"q": f"site:{domain} {search_query}", "num": 10, "gl": gl},
+            timeout=6.0,
+        )
+        if resp.status_code != 200:
+            return []
+        organic = resp.json().get("organic") or []
+        matched: list[dict] = []
+        seen: set[str] = set()
+        for r in organic:
+            href = (r.get("link") or "").strip()
+            title = (r.get("title") or "").strip()
+            if not href or href in seen or not _is_valid_product_url(href, domain):
+                continue
+            seen.add(href)
+            matched.append({"title": title or href, "url": href})
+        return matched[:10]
+    except Exception:
+        return []
+
+
+def _discover_stores_via_search(item: str, region: str = "Sri Lanka", count: int = 6) -> list[dict]:
+    # Natural Google query (NO strict quotes) so Google finds real local retailers for ANY product
+    clean_item = re.sub(r"[,\(\)]+", " ", item).strip()
+    query = f"{clean_item} price {region} buy"
+    excluded = {
+        "youtube.com", "facebook.com", "reddit.com", "wikipedia.org", "google.com",
+        "github.com", "medium.com", "linkedin.com", "quora.com", "instagram.com",
+        "pinterest.com", "twitter.com", "x.com", "tiktok.com",
+        "dictionary.cambridge.org", "merriam-webster.com", "wiktionary.org", "britannica.com",
+        "gsmarena.com", "notebookcheck.net", "techradar.com", "theverge.com",
+        "cnet.com", "rtings.com", "tomsguide.com", "pcmag.com", "engadget.com",
+        "apple.com", "samsung.com", "sony.com", "lg.com", "arduino.cc", "raspberrypi.com",
+        "amazon.com", "ebay.com", "walmart.com", "bestbuy.com", "aliexpress.com",
+    }
+    bad_prefixes = ("ads.", "forum.", "support.", "answers.", "docs.", "news.", "blog.", "m.")
     discovered = []
     seen_domains = set()
     try:
-        keywords = [w.lower() for w in re.findall(r"\w+", item) if len(w) > 2]
-        results = DDGS(timeout=6).text(query, max_results=12)
+        keywords = [w.lower() for w in re.findall(r"\w+", clean_item) if len(w) > 2]
+        results = _serper_search_sync(query, num=15, gl=_region_to_gl(region))
+        if not results:
+            results = DDGS(timeout=6).text(query, max_results=12)
         for r in results:
             href = r.get("href", "")
             title = r.get("title", "")
@@ -201,15 +293,19 @@ def _discover_stores_via_search(item: str, region: str = "Sri Lanka", count: int
                 continue
             parsed = urlparse(href)
             domain = parsed.netloc.lower().removeprefix("www.")
-            if any(domain.startswith(p) for p in ("forum.", "support.", "answers.", "docs.")):
+            if not domain or any(domain.startswith(p) for p in bad_prefixes):
                 continue
-            if domain and domain not in excluded and domain not in seen_domains:
+            # Also exclude subdomains of excluded roots (e.g. ads.twitter.com, support.apple.com)
+            if any(domain == ex or domain.endswith(f".{ex}") for ex in excluded):
+                continue
+            if domain not in seen_domains:
                 seen_domains.add(domain)
                 base_url = f"{parsed.scheme or 'https'}://{parsed.netloc}"
+                brand = domain.split(".")[0].capitalize()
                 discovered.append({
-                    "name": domain.split(".")[0].capitalize(),
+                    "name": brand,
                     "url": base_url,
-                    "reason": f"Discovered via search for '{title}'",
+                    "reason": f"Found on Google: '{title[:60]}'",
                     "search_url_template": f"{base_url}/?s={{query}}&post_type=product",
                 })
                 if len(discovered) >= count:
@@ -474,7 +570,12 @@ def _score_and_rank_candidates(
     return [item for _, item in scored_items[:6]], query_words
 
 
-async def _verify_and_filter_candidates_async(page: Page, query: str, store_domain: str = "") -> tuple[str, list[dict], str]:
+async def _verify_and_filter_candidates_async(
+    page: Page,
+    query: str,
+    store_domain: str = "",
+    raw: bool = False,
+) -> tuple[str, list[dict], str]:
     """Evaluate page signals and return (status, filtered_product_items, feedback)."""
     current_url = page.url
     if ("/product/" in current_url or "/shop/product/" in current_url) and _is_valid_product_url(current_url):
@@ -534,6 +635,9 @@ async def _verify_and_filter_candidates_async(page: Page, query: str, store_doma
     if not valid_items:
         return ("ZERO_RESULTS", [], "No valid product links found on the page.")
 
+    if raw:
+        return ("SUCCESS", valid_items[:14], f"Found {len(valid_items)} raw product links.")
+
     ranked, query_words = _score_and_rank_candidates(valid_items, query)
     if ranked:
         return (
@@ -549,7 +653,12 @@ async def _verify_and_filter_candidates_async(page: Page, query: str, store_doma
     )
 
 
-async def _search_tier1_async(context: BrowserContext, store: DiscoveredStore, search_query: str) -> list[dict]:
+async def _search_tier1_async(
+    context: BrowserContext,
+    store: DiscoveredStore,
+    search_query: str,
+    raw: bool = False,
+) -> list[dict]:
     """Tier 1: Fast direct search URL."""
     page = await context.new_page()
     await _STEALTH.apply_stealth_async(page)
@@ -567,11 +676,11 @@ async def _search_tier1_async(context: BrowserContext, store: DiscoveredStore, s
         except Exception:
             pass
 
-        status, items, _ = await _verify_and_filter_candidates_async(page, search_query, domain)
+        status, items, _ = await _verify_and_filter_candidates_async(page, search_query, domain, raw=raw)
         # If only static sidebar/featured links were present on first check, give JS-rendered grids a brief retry
-        if status == "IRRELEVANT_CANDIDATES":
+        if status == "IRRELEVANT_CANDIDATES" or (raw and len(items) <= 4):
             await page.wait_for_timeout(1500)
-            status, items, _ = await _verify_and_filter_candidates_async(page, search_query, domain)
+            status, items, _ = await _verify_and_filter_candidates_async(page, search_query, domain, raw=raw)
 
         return items if status == "SUCCESS" else []
     except Exception:
@@ -580,7 +689,12 @@ async def _search_tier1_async(context: BrowserContext, store: DiscoveredStore, s
         await page.close()
 
 
-async def _search_tier2_async(context: BrowserContext, store: DiscoveredStore, search_query: str) -> list[dict]:
+async def _search_tier2_async(
+    context: BrowserContext,
+    store: DiscoveredStore,
+    search_query: str,
+    raw: bool = False,
+) -> list[dict]:
     """Tier 2: Universal site-agnostic on-site Search Bar interaction (works for any SPA or SSR store)."""
     page = await context.new_page()
     await _STEALTH.apply_stealth_async(page)
@@ -643,7 +757,7 @@ async def _search_tier2_async(context: BrowserContext, store: DiscoveredStore, s
             pass
         await page.wait_for_timeout(1200)
 
-        status, items, _ = await _verify_and_filter_candidates_async(page, search_query, domain)
+        status, items, _ = await _verify_and_filter_candidates_async(page, search_query, domain, raw=raw)
         # If Enter didn't submit (e.g. JS click-only search bar), try clicking the search submit button
         if status != "SUCCESS" and page.url == before_url:
             for submit_sel in (
@@ -661,7 +775,7 @@ async def _search_tier2_async(context: BrowserContext, store: DiscoveredStore, s
                         except Exception:
                             pass
                         await page.wait_for_timeout(1200)
-                        status, items, _ = await _verify_and_filter_candidates_async(page, search_query, domain)
+                        status, items, _ = await _verify_and_filter_candidates_async(page, search_query, domain, raw=raw)
                         if status == "SUCCESS":
                             break
                     except Exception:
@@ -674,7 +788,7 @@ async def _search_tier2_async(context: BrowserContext, store: DiscoveredStore, s
         await page.close()
 
 
-async def _search_tier3_ddg_async(store: DiscoveredStore, search_query: str) -> list[dict]:
+async def _search_tier3_ddg_async(store: DiscoveredStore, search_query: str, raw: bool = False) -> list[dict]:
     """Tier 3: External DuckDuckGo search scoped to the store domain."""
     domain = urlparse(store.url).netloc.lower().removeprefix("www.")
     query_words = [w.lower() for w in re.findall(r"\w+", search_query) if len(w) > 1]
@@ -683,7 +797,7 @@ async def _search_tier3_ddg_async(store: DiscoveredStore, search_query: str) -> 
         matched = []
         seen = set()
         try:
-            results = DDGS(timeout=6).text(f"site:{domain} {search_query}", max_results=8)
+            results = DDGS(timeout=6).text(f"site:{domain} {search_query}", max_results=10)
             for r in results:
                 href = r.get("href", "")
                 title = (r.get("title") or "").strip()
@@ -692,12 +806,14 @@ async def _search_tier3_ddg_async(store: DiscoveredStore, search_query: str) -> 
                 if href in seen:
                     continue
                 blob = f"{title} {href}".lower()
-                if query_words and not any(w in blob for w in query_words):
+                if not raw and query_words and not any(w in blob for w in query_words):
                     continue
                 seen.add(href)
                 matched.append({"title": title or href, "url": href})
         except Exception:
             pass
+        if raw:
+            return matched[:10]
         ranked, _ = _score_and_rank_candidates(matched, search_query)
         return ranked[:4]
 
@@ -711,6 +827,7 @@ async def _search_httpx_async(
     client: httpx.AsyncClient,
     store: DiscoveredStore,
     search_query: str,
+    raw: bool = False,
 ) -> list[dict]:
     """Tier 0 Fast Path: Search static/WooCommerce stores over HTTP without launching a browser."""
     if _is_spa_store(store.url):
@@ -753,6 +870,8 @@ async def _search_httpx_async(
 
         if not raw_items:
             return []
+        if raw:
+            return raw_items[:14]
         ranked, _ = _score_and_rank_candidates(raw_items, search_query)
         return ranked
     except Exception:
@@ -763,21 +882,194 @@ async def search_store_tiered_async(
     context: BrowserContext,
     store: DiscoveredStore,
     search_query: str,
+    raw: bool = False,
+    use_ddg: bool = True,
 ) -> tuple[str, list[dict]]:
     """Run Tier 1 -> Tier 2 -> Tier 3 with immediate early-exit for a single store."""
-    items = await _search_tier1_async(context, store, search_query)
+    items = await _search_tier1_async(context, store, search_query, raw=raw)
     if items:
         return "Tier 1 (Direct URL)", items
 
-    items = await _search_tier2_async(context, store, search_query)
+    items = await _search_tier2_async(context, store, search_query, raw=raw)
     if items:
         return "Tier 2 (Search Bar)", items
 
-    items = await _search_tier3_ddg_async(store, search_query)
-    if items:
-        return "Tier 3 (Web Search)", items
+    if use_ddg:
+        items = await _search_tier3_ddg_async(store, search_query, raw=raw)
+        if items:
+            return "Tier 3 (Web Search)", items
 
     return "NONE", []
+
+
+def _evaluate_search_candidates_llm(
+    target_item: str,
+    current_query: str,
+    tried_queries: list[str],
+    candidates: list[dict],
+    must_not_be: list[str] | None = None,
+) -> dict:
+    """Tiny Reflective Search Evaluator (~120 tokens, titles only): pick exact match or rewrite query."""
+    titles_block = (
+        "\n".join(f"{i}: {c['title'][:120]}" for i, c in enumerate(candidates[:14]))
+        if candidates
+        else "(0 results returned by store)"
+    )
+    exclude_line = f"Must NOT be: {', '.join(must_not_be)}\n" if must_not_be else ""
+
+    prompt = (
+        f"Target product: {target_item}\n"
+        f"{exclude_line}"
+        f"Query just tried: {current_query}\n"
+        f"Already tried: {tried_queries}\n"
+        f"Store results:\n{titles_block}\n\n"
+        "Rules:\n"
+        "1. Pick the BEST index (0..N) that IS the actual target product itself.\n"
+        "   REJECT starter kits, sensor kits, fans, radiators, heatsinks, cases, enclosures, cables, "
+        "shields, power supplies, wrong models (e.g. Raspberry Pi 400 != Raspberry Pi 4B), "
+        "and items that only say 'For <target>' or 'Compatible for <target>' (unless the user asked for an accessory/kit).\n"
+        "2. If multiple real matches exist, prefer the one matching the user's exact specs (RAM, voltage, interface, size).\n"
+        "3. If NONE match, set match_index=-1 and suggest a simpler, shorter, or alternative store search query in next_query "
+        "(e.g. 'raspberry pi 4' instead of 'raspberry pi 4b 4gb ram', 'mega 2560' instead of 'arduino mega', "
+        "'OLED display' instead of '0.96 inch OLED display I2C'). Never repeat a query in 'Already tried'. "
+        "Note: some stores display unrelated 'Featured' sidebar products when a query has 0 hits — DO NOT give up on attempt 1; "
+        "always try a broader 2-word query first!\n"
+        "4. Only set next_query to null if you have ALREADY tried a very broad 1-2 word query and still found nothing.\n"
+        'Return ONLY JSON: {"match_index": int, "next_query": str|null, "reason": str}'
+    )
+
+    try:
+        resp = call_llm([{"role": "user", "content": prompt}])
+        raw_text = (resp.content or "").strip()
+        clean = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text, flags=re.MULTILINE).strip()
+        start = clean.find("{")
+        data, _ = json.JSONDecoder().raw_decode(clean[start:] if start != -1 else clean)
+        raw_idx = data.get("match_index", -1)
+        idx = int(raw_idx) if raw_idx is not None else -1
+        next_q = (data.get("next_query") or "").strip() or None
+        return {
+            "match_index": idx,
+            "next_query": next_q,
+            "reason": str(data.get("reason") or ""),
+            "llm_ok": True,
+        }
+    except Exception as e:
+        print(f"⚠️  Reflective search evaluator fallback ({target_item}): {e}")
+        return {"match_index": -1, "next_query": None, "reason": "", "llm_ok": False}
+
+
+async def _reflective_search_store_async(
+    ensure_context,
+    http_client: httpx.AsyncClient,
+    store: DiscoveredStore,
+    target_item: str,
+    must_not_be: list[str] | None = None,
+    max_attempts: int = 3,
+) -> tuple[str, list[dict]]:
+    """Step 3A Reflective Search Loop: Search -> Evaluate titles with LLM -> Rewrite query -> Retry (max 3x)."""
+    tried: list[str] = []
+    current_query = _core_search_query(target_item)
+    last_raw: list[dict] = []
+    last_tier = "NONE"
+
+    for attempt in range(max_attempts):
+        tried.append(current_query)
+        is_last = attempt == max_attempts - 1
+
+        # Tier 0A: Google Search via Serper.dev (~300ms, zero browser launch) -> Tier 0B HTTP -> Tier 1/2 Playwright -> Tier 3 DDG
+        raw_candidates = await _search_serper_site_async(http_client, store, current_query)
+        tier_used = "Tier 0 (Google Fast)" if raw_candidates else "NONE"
+        if not raw_candidates:
+            raw_candidates = await _search_httpx_async(http_client, store, current_query, raw=True)
+            tier_used = "Tier 0 (HTTP Fast)" if raw_candidates else "NONE"
+        if not raw_candidates:
+            ctx = await ensure_context()
+            tier_used, raw_candidates = await search_store_tiered_async(
+                ctx, store, current_query, raw=True, use_ddg=is_last
+            )
+
+        if raw_candidates:
+            last_raw = raw_candidates
+            last_tier = tier_used
+
+        print(
+            f"[ReflectiveSearch] [{store.name}] Attempt {attempt + 1}/{max_attempts} | "
+            f"query={current_query!r} | {tier_used} -> {len(raw_candidates)} links",
+            flush=True,
+        )
+
+        decision = await asyncio.to_thread(
+            _evaluate_search_candidates_llm,
+            target_item,
+            current_query,
+            tried,
+            raw_candidates,
+            must_not_be,
+        )
+
+        if not decision["llm_ok"]:
+            print(f"[ReflectiveSearch] [{store.name}]   ↳ LLM unavailable, using deterministic fallback", flush=True)
+            # Graceful fallback to deterministic ranker if LLM is unavailable/rate-limited
+            if raw_candidates:
+                ranked, _ = _score_and_rank_candidates(raw_candidates, target_item, reject_terms=must_not_be)
+                if ranked:
+                    return f"{tier_used} (Fallback)", ranked
+            short_q = _short_fallback_query(target_item)
+            if short_q and short_q.lower() not in {q.lower() for q in tried}:
+                current_query = short_q
+                continue
+            break
+
+        idx = decision["match_index"]
+        if 0 <= idx < len(raw_candidates):
+            # Verified match! Put the chosen candidate first, followed by any backup matches
+            chosen = raw_candidates[idx]
+            print(
+                f"[ReflectiveSearch] [{store.name}]   ↳ MATCHED [{idx}]: {chosen['title'][:80]!r} "
+                f"({decision['reason']})",
+                flush=True,
+            )
+            return f"{tier_used} (Reflective #{attempt + 1})", [chosen]
+
+        next_q = decision["next_query"]
+        if not next_q or next_q.lower() in {q.lower() for q in tried}:
+            print(
+                f"[ReflectiveSearch] [{store.name}]   ↳ NO MATCH ({decision['reason']}) — trying web fallback",
+                flush=True,
+            )
+            # On non-final attempt, if on-site search gave 0/irrelevant and agent stopped, try Tier 3 DDG once
+            if not is_last:
+                ddg_items = await _search_tier3_ddg_async(store, current_query, raw=True)
+                if ddg_items:
+                    ddg_dec = await asyncio.to_thread(
+                        _evaluate_search_candidates_llm,
+                        target_item,
+                        f"site-search:{current_query}",
+                        tried,
+                        ddg_items,
+                        must_not_be,
+                    )
+                    if ddg_dec["llm_ok"] and 0 <= ddg_dec["match_index"] < len(ddg_items):
+                        chosen = ddg_items[ddg_dec["match_index"]]
+                        print(
+                            f"[ReflectiveSearch] [{store.name}]   ↳ DDG MATCHED [{ddg_dec['match_index']}]: "
+                            f"{chosen['title'][:80]!r}",
+                            flush=True,
+                        )
+                        return "Tier 3 (Web Search Reflective)", [chosen]
+            print(f"[ReflectiveSearch] [{store.name}]   ↳ STOPPED (no match found)", flush=True)
+            break
+
+        print(
+            f"[ReflectiveSearch] [{store.name}]   ↳ RETRY -> next_query={next_q!r} ({decision['reason']})",
+            flush=True,
+        )
+        current_query = next_q
+
+    # Final deterministic fallback only if LLM failed on all attempts
+    if not last_raw:
+        return "NONE", []
+    return last_tier, []
 
 
 # =====================================================================
@@ -1543,31 +1835,18 @@ async def _scrape_single_store_worker_async(
         })
 
         try:
-            # Search stores with the CORE name only (specs like 5V/16MHz make store search fuzzy & noisy);
-            # specs are applied afterwards as ranking bonuses.
-            core_query = _core_search_query(search_query)
-
-            # Tier 0: Fast parallel HTTP search for static/WooCommerce stores
-            candidates = await _search_httpx_async(http_client, store, core_query)
-            tier_used = "Tier 0 (HTTP Fast)" if candidates else "NONE"
-
-            if not candidates:
-                ctx = await _ensure_context()
-                tier_used, candidates = await search_store_tiered_async(ctx, store, core_query)
-
-            # Short fallback search (e.g. just part number "VL53L0X" or "MG90 servo") for picky store search bars
-            if not candidates:
-                short_q = _short_fallback_query(search_query)
-                if short_q:
-                    candidates = await _search_httpx_async(http_client, store, short_q)
-                    if candidates:
-                        tier_used = "Tier 0 (Short Fallback)"
-                    else:
-                        ctx = await _ensure_context()
-                        tier_used, candidates = await search_store_tiered_async(ctx, store, short_q)
-
-            if candidates:
-                candidates, _ = _score_and_rank_candidates(candidates, search_query)
+            # Step 3A: Reflective Search Loop (bounded timeout so 1 slow store never stalls the batch)
+            tier_used, candidates = await asyncio.wait_for(
+                _reflective_search_store_async(
+                    ensure_context=_ensure_context,
+                    http_client=http_client,
+                    store=store,
+                    target_item=search_query,
+                    must_not_be=_ACTIVE_REJECT_TERMS or None,
+                    max_attempts=3,
+                ),
+                timeout=STORE_WORKER_TIMEOUT_SECONDS,
+            )
 
             if not candidates:
                 emit_event({
@@ -1959,12 +2238,53 @@ async def discover_stores_step2_async(
     category: str = "electronics",
     max_stores: int = 6,
 ) -> list[dict]:
-    """Guided Step 2: Discover candidate stores for (item, region, category) so the user can tick which ones to scrape."""
+    """Guided Step 2: Dynamically discover top candidate stores via Google Search + LLM for ANY product."""
     deduped: list[dict] = []
     seen: set[str] = set()
 
-    # Include verified electronics seed stores first only for electronics queries
-    if (category or "").lower() in ("electronics", "robotics", "microcontroller", "components", ""):
+    # Keep known search templates for verified stores if Google/LLM discovers them
+    seed_by_domain = {
+        urlparse(s.url).netloc.lower().removeprefix("www."): s
+        for s in get_seed_stores(region)
+    }
+
+    async def _safe_call(fn, *args, timeout_sec: float = 10.0) -> list[dict]:
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(fn, *args), timeout=timeout_sec)
+        except Exception as e:
+            print(f"⚠️  Store discovery helper timed out/failed ({fn.__name__}): {e}")
+            return []
+
+    # Run fast Google Search (Serper ~300ms) first; only call LLM if Google returned fewer than 4 stores
+    search_stores = await _safe_call(_discover_stores_via_search, item, region, max_stores, timeout_sec=7.0)
+    llm_stores: list[dict] = []
+    if len(search_stores) < 4:
+        llm_stores = await _safe_call(_discover_stores_via_llm, item, region, max_stores, timeout_sec=10.0)
+
+    for s in search_stores + llm_stores:
+        url = (s.get("url") or "").strip()
+        if not url:
+            continue
+        domain = urlparse(url).netloc.lower().removeprefix("www.")
+        if domain and domain not in seen:
+            seen.add(domain)
+            seed = seed_by_domain.get(domain)
+            deduped.append({
+                "store_id": domain,
+                "name": seed.name if seed else (s.get("name") or domain),
+                "base_url": seed.url if seed else url,
+                "reason": s.get("reason") or "",
+                "search_url_template": (seed.search_url_template if seed else None) or s.get("search_url_template"),
+            })
+        if len(deduped) >= max_stores:
+            break
+
+    # Only fall back to hobbyist component seeds if Google+LLM found < 2 stores AND query is clearly DIY components
+    diy_terms = ("arduino", "esp32", "esp8266", "raspberry", "servo", "sensor", "stm32", "atmega", "oled", "motor driver")
+    is_diy = (category or "").lower() in ("robotics", "microcontroller", "components") or any(
+        t in (item or "").lower() for t in diy_terms
+    )
+    if len(deduped) < 2 and is_diy:
         for s in get_seed_stores(region):
             domain = urlparse(s.url).netloc.lower().removeprefix("www.")
             if domain and domain not in seen:
@@ -1975,33 +2295,6 @@ async def discover_stores_step2_async(
                     "base_url": s.url,
                     "reason": s.reason or "",
                     "search_url_template": s.search_url_template,
-                })
-
-    if len(deduped) < max_stores:
-        async def _safe_call(fn, *args, timeout_sec: float = 10.0) -> list[dict]:
-            try:
-                return await asyncio.wait_for(asyncio.to_thread(fn, *args), timeout=timeout_sec)
-            except Exception as e:
-                print(f"⚠️  Store discovery helper timed out/failed ({fn.__name__}): {e}")
-                return []
-
-        llm_stores, search_stores = await asyncio.gather(
-            _safe_call(_discover_stores_via_llm, item, region, max_stores, timeout_sec=12.0),
-            _safe_call(_discover_stores_via_search, item, region, max_stores, timeout_sec=7.0),
-        )
-        for s in llm_stores + search_stores:
-            url = (s.get("url") or "").strip()
-            if not url:
-                continue
-            domain = urlparse(url).netloc.lower().removeprefix("www.")
-            if domain and domain not in seen:
-                seen.add(domain)
-                deduped.append({
-                    "store_id": domain,
-                    "name": s.get("name") or domain,
-                    "base_url": url,
-                    "reason": s.get("reason") or "",
-                    "search_url_template": s.get("search_url_template"),
                 })
             if len(deduped) >= max_stores:
                 break

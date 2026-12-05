@@ -93,7 +93,8 @@ export function useAgentSocket({ onRunComplete } = {}) {
           }
         } else if (ev.type === "error") {
           next.error = ev.message;
-          next.step = "done";
+          next.errorCode = ev.code || "ERROR";
+          next.step = "error";
           next.done = true;
           setIsRunning(false);
         }

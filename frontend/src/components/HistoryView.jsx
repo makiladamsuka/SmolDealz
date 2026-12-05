@@ -7,7 +7,7 @@ function formatPrice(val) {
 
 export default function HistoryView({ history, onOpenRun, onRerun, onClear }) {
   return (
-    <div className="full-panel">
+    <div className="full-panel flush-right">
       <div className="panel-head">
         <div>
           <h2>Search History</h2>

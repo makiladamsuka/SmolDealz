@@ -3,8 +3,8 @@ import { useState } from "react";
 
 const MODEL_OPTIONS = [
   { value: "", label: "Server Default (.env)" },
-  { value: "gemini/gemini-2.0-flash", label: "Google Gemini 2.0 Flash (BYOK)" },
-  { value: "gemini/gemini-2.5-flash", label: "Google Gemini 2.5 Flash (BYOK)" },
+  { value: "gemini/gemini-2.0-flash", label: "Google Gemini 2.0 Flash" },
+  { value: "gemini/gemini-2.5-flash", label: "Google Gemini 2.5 Flash" },
   { value: "openrouter/openai/gpt-4o-mini", label: "OpenRouter — GPT-4o Mini" },
   { value: "openrouter/openrouter/free", label: "OpenRouter — Free Router" },
 ];
@@ -37,7 +37,7 @@ export default function SettingsView({
         <div className="settings-card">
           <div className="settings-card-head">
             <KeyRound size={16} strokeWidth={1.75} />
-            <h3>Model &amp; API Key (BYOK)</h3>
+            <h3>Model &amp; API Key</h3>
           </div>
 
           <label className="field-label">

@@ -311,6 +311,9 @@ def parse_intent_step1(
             "must_not_be": [str(x).lower() for x in (data.get("must_not_be") or [])[:8]],
         }
     except Exception as exc:
+        err_text = str(exc).lower()
+        if any(k in err_text for k in ("429", "rate limit", "quota", "free-models-per-day", "401", "authentication", "api key")):
+            raise
         return {
             "action": "CHAT",
             "reply": f"Could not analyze your request right now ({type(exc).__name__}). Please try again.",

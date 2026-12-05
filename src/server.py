@@ -65,6 +65,23 @@ def list_default_stores(region: str = "Sri Lanka"):
     }
 
 
+def _format_user_error(exc: Exception) -> tuple[str, str]:
+    raw = str(exc)
+    low = raw.lower()
+    if any(k in low for k in ("429", "rate limit", "quota", "free-models-per-day")):
+        return (
+            "API quota exceeded (429): Your current LLM provider's free daily limit is reached. "
+            "Switch models or add your own API key in Settings.",
+            "QUOTA_EXCEEDED",
+        )
+    if any(k in low for k in ("401", "authentication", "invalid api key", "unauthorized")):
+        return (
+            "API authentication failed (401): Please check your API key in Settings.",
+            "AUTH_ERROR",
+        )
+    return (f"{type(exc).__name__}: {raw[:240]}", "ERROR")
+
+
 async def _stream_thread_job(
     websocket: WebSocket,
     loop: asyncio.AbstractEventLoop,
@@ -80,7 +97,8 @@ async def _stream_thread_job(
         try:
             job_fn(emit)
         except Exception as exc:
-            emit({"type": "error", "message": str(exc)})
+            msg, code = _format_user_error(exc)
+            emit({"type": "error", "message": msg, "code": code})
         finally:
             # Sentinel telling the sender loop this job is finished
             loop.call_soon_threadsafe(queue.put_nowait, None)

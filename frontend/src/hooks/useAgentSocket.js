@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { getWsUrl } from "../config";
 
 export function useAgentSocket({ onRunComplete } = {}) {
   const [connected, setConnected] = useState(false);
@@ -7,21 +8,35 @@ export function useAgentSocket({ onRunComplete } = {}) {
 
   const wsRef = useRef(null);
   const turnsRef = useRef([]);
-  turnsRef.current = turns;
   const onCompleteRef = useRef(onRunComplete);
-  onCompleteRef.current = onRunComplete;
 
   useEffect(() => {
-    const ws = new WebSocket("ws://localhost:8000/ws");
-    wsRef.current = ws;
+    turnsRef.current = turns;
+  }, [turns]);
 
-    ws.onopen = () => setConnected(true);
-    ws.onclose = () => {
-      setConnected(false);
-      setIsRunning(false);
-    };
+  useEffect(() => {
+    onCompleteRef.current = onRunComplete;
+  }, [onRunComplete]);
 
-    ws.onmessage = (event) => {
+  useEffect(() => {
+    let unmounted = false;
+    let reconnectTimer = null;
+
+    function connect() {
+      if (unmounted) return;
+      const ws = new WebSocket(getWsUrl());
+      wsRef.current = ws;
+
+      ws.onopen = () => setConnected(true);
+      ws.onclose = () => {
+        setConnected(false);
+        setIsRunning(false);
+        if (!unmounted) {
+          reconnectTimer = setTimeout(connect, 2000);
+        }
+      };
+
+      ws.onmessage = (event) => {
       const ev = JSON.parse(event.data);
 
       setTurns((prev) => {
@@ -102,9 +117,15 @@ export function useAgentSocket({ onRunComplete } = {}) {
         updated[idx] = next;
         return updated;
       });
-    };
+      };
+    }
 
-    return () => ws.close();
+    connect();
+    return () => {
+      unmounted = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      wsRef.current?.close();
+    };
   }, []);
 
   const runStep1 = (query, { apiKey = "", modelId = "" } = {}) => {
@@ -160,7 +181,7 @@ export function useAgentSocket({ onRunComplete } = {}) {
     });
   };
 
-  const runStep2 = (intentData, { apiKey = "", modelId = "" } = {}) => {
+  const runStep2 = (intentData, { apiKey = "", modelId = "", serperKey = "" } = {}) => {
     if (isRunning || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
     setIsRunning(true);
     updateLatestTurn((t) => ({ ...t, step: "finding_stores", intentData }));
@@ -171,6 +192,7 @@ export function useAgentSocket({ onRunComplete } = {}) {
         intent: intentData,
         api_key: apiKey || null,
         model_id: modelId || null,
+        serper_api_key: serperKey || null,
       })
     );
   };
@@ -179,7 +201,7 @@ export function useAgentSocket({ onRunComplete } = {}) {
     intentData,
     selectedStores,
     mustNotBe = [],
-    { apiKey = "", modelId = "", append = false } = {}
+    { apiKey = "", modelId = "", serperKey = "", append = false } = {}
   ) => {
     if (
       isRunning ||
@@ -208,6 +230,7 @@ export function useAgentSocket({ onRunComplete } = {}) {
         append,
         api_key: apiKey || null,
         model_id: modelId || null,
+        serper_api_key: serperKey || null,
       })
     );
   };

@@ -1,6 +1,6 @@
 import { Check, ExternalLink, Mail, MapPin, Phone, Plus } from "lucide-react";
 
-const BACKEND_URL = "http://localhost:8000";
+import { BACKEND_URL } from "../config";
 
 export default function StoreInspector({ store, isSelected, onToggleSelect }) {
   return (

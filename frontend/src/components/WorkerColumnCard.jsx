@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Check, X } from "lucide-react";
 
-const BACKEND_URL = "http://localhost:8000";
+import { BACKEND_URL } from "../config";
 
 function formatPrice(val) {
   if (val == null || Number.isNaN(Number(val))) return "—";

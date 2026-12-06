@@ -17,6 +17,7 @@ export default function SettingsView({
   connected,
 }) {
   const [showKey, setShowKey] = useState(false);
+  const [showSerperKey, setShowSerperKey] = useState(false);
 
   return (
     <div className="full-panel">
@@ -73,6 +74,28 @@ export default function SettingsView({
                 aria-label={showKey ? "Hide API key" : "Show API key"}
               >
                 {showKey ? <EyeOff size={15} strokeWidth={1.75} /> : <Eye size={15} strokeWidth={1.75} />}
+              </button>
+            </div>
+          </label>
+
+          <label className="field-label">
+            Serper API Key (Optional — Google Fast Search)
+            <div className="password-row">
+              <input
+                type={showSerperKey ? "text" : "password"}
+                className="field-input mono-input"
+                value={settings.serperKey || ""}
+                onChange={(e) => onUpdateSettings({ serperKey: e.target.value })}
+                placeholder="Optional serper.dev key (never saved to server)"
+              />
+              <button
+                type="button"
+                className="icon-sq"
+                onClick={() => setShowSerperKey((v) => !v)}
+                title={showSerperKey ? "Hide Serper key" : "Show Serper key"}
+                aria-label={showSerperKey ? "Hide Serper API key" : "Show Serper API key"}
+              >
+                {showSerperKey ? <EyeOff size={15} strokeWidth={1.75} /> : <Eye size={15} strokeWidth={1.75} />}
               </button>
             </div>
           </label>

@@ -1,3 +1,14 @@
+---
+title: SmolDealz
+emoji: ⚡
+colorFrom: blue
+colorTo: indigo
+sdk: gradio
+sdk_version: 5.0.0
+app_file: app.py
+pinned: false
+---
+
 # ⚡ SmolDealz (ScoutGrid): Autonomous Multi-Browser Price & Stock Agent
 
 > **An AI-powered hardware procurement engine built with Hugging Face `smolagents` and Playwright that parses natural-language component requests, discovers regional vendors, runs concurrent headless browser sessions, verifies live quantity-based inventory via DOM inspection, and captures visual proof of the best deal.**

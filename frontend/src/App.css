@@ -258,30 +258,57 @@ a:focus-visible,
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 16px;
-  padding: 2px 0 0 0;
+  gap: 14px;
+  padding: 2px 28px 0 0;
+  min-width: 0;
+}
+
+.top-tabs.split-mode {
+  padding-right: 0;
+}
+
+.top-tabs.split-mode .top-brand-title {
+  flex: 1.48;
+  min-width: 0;
+  margin-left: 0;
+}
+
+.top-tabs.split-mode .top-tabs-group {
+  flex: 1;
+  min-width: 320px;
+  padding: 0 28px;
+  justify-content: flex-start;
 }
 
 .top-tabs-group {
   display: flex;
   align-items: flex-end;
   gap: 4px;
+  min-width: 0;
+  flex-shrink: 1;
 }
 
 .tab-btn {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 11px 19px;
+  gap: 6px;
+  padding: 11px 16px;
   border: 1px solid transparent;
   border-bottom: none;
   background: transparent;
   color: var(--text-muted);
-  font-size: 14.5px;
+  font-size: 14px;
   font-weight: 600;
   border-radius: 16px 16px 0 0;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: color 150ms ease, background-color 150ms ease;
+}
+
+.tab-btn:first-child {
+  min-width: 0;
+  flex-shrink: 1;
 }
 
 .tab-btn:hover {
@@ -301,10 +328,11 @@ a:focus-visible,
 
 .tab-icon {
   color: var(--ink);
+  flex-shrink: 0;
 }
 
 .tab-label {
-  max-width: 240px;
+  max-width: 220px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -329,6 +357,7 @@ a:focus-visible,
   line-height: 1;
   color: var(--ink);
   user-select: none;
+  flex-shrink: 0;
 }
 
 /* ── 2-Column Precision Layout ────────────────────────────── */
@@ -1955,6 +1984,17 @@ a:focus-visible,
     overflow: auto;
   }
 
+  .top-tabs.split-mode {
+    padding-right: 20px;
+  }
+
+  .top-tabs.split-mode .top-brand-title,
+  .top-tabs.split-mode .top-tabs-group {
+    flex: initial;
+    min-width: 0;
+    padding: 0;
+  }
+
   .two-cols {
     flex-direction: column;
   }
@@ -1969,6 +2009,20 @@ a:focus-visible,
     flex-direction: column;
     padding: 10px;
     gap: 10px;
+  }
+
+  .top-tabs {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .top-brand-title {
+    font-size: 28px;
+  }
+
+  .top-tabs-group {
+    width: 100%;
+    overflow-x: auto;
   }
 
   .sidebar {

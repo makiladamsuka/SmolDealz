@@ -196,9 +196,22 @@ def _region_to_gl(region: str = "Sri Lanka") -> str:
     return mapping.get(r, "lk" if "lanka" in r else "us")
 
 
+_override_serper_key: Optional[str] = None
+
+
+def set_serper_override(api_key: Optional[str] = None) -> None:
+    """Temporarily override SERPER_API_KEY for a WebSocket run (in memory only)."""
+    global _override_serper_key
+    _override_serper_key = (api_key or "").strip() or None
+
+
+def _get_serper_api_key() -> str:
+    return _override_serper_key or os.getenv("SERPER_API_KEY", "").strip()
+
+
 def _serper_search_sync(query: str, num: int = 12, gl: str = "lk") -> list[dict]:
     """Fast Google Search via Serper.dev API (~300ms). Returns DDGS-compatible dicts or [] if unset/failed."""
-    api_key = os.getenv("SERPER_API_KEY", "").strip()
+    api_key = _get_serper_api_key()
     if not api_key:
         return []
     try:
@@ -232,7 +245,7 @@ async def _search_serper_site_async(
     gl: str = "lk",
 ) -> list[dict]:
     """Tier 0 Google Fast Path: site:<domain> search via Serper.dev (~300ms, zero browser launch)."""
-    api_key = os.getenv("SERPER_API_KEY", "").strip()
+    api_key = _get_serper_api_key()
     if not api_key:
         return []
     domain = urlparse(store.url).netloc.lower().removeprefix("www.")
@@ -1973,12 +1986,14 @@ async def scrape_all_stores_async(
     pw_ctx = None
     browser_inst: Browser | None = None
 
+    _CHROMIUM_ARGS = ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"]
+
     async def _get_browser() -> Browser:
         nonlocal pw_ctx, browser_inst
         async with browser_lock:
             if browser_inst is None:
                 pw_ctx = await async_playwright().start()
-                browser_inst = await pw_ctx.chromium.launch(headless=True)
+                browser_inst = await pw_ctx.chromium.launch(headless=True, args=_CHROMIUM_ARGS)
             return browser_inst
 
     try:
@@ -2019,7 +2034,10 @@ async def scrape_all_stores_async(
 async def inspect_single_url_async(product_url: str, store_name: str = "") -> dict:
     """Helper to inspect a single product URL standalone (with stealth + screenshot)."""
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch(headless=True)
+        browser = await pw.chromium.launch(
+            headless=True,
+            args=["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"],
+        )
         context = await browser.new_context(
             user_agent=_USER_AGENT,
             viewport={"width": 1280, "height": 860},
@@ -2211,7 +2229,10 @@ async def discover_stores_with_details_async(
         return []
 
     async with async_playwright() as pw:
-        browser = await pw.chromium.launch(headless=True)
+        browser = await pw.chromium.launch(
+            headless=True,
+            args=["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"],
+        )
         semaphore = asyncio.Semaphore(MAX_CONCURRENT_STORES)
         try:
             results = await asyncio.gather(

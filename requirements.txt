@@ -1,3 +1,8 @@
+# Core Web Server & WebSockets
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+websockets>=13.0
+
 # Core Agent & LLM
 smolagents>=1.0.0
 litellm>=1.40.0
@@ -8,10 +13,6 @@ python-dotenv>=1.0.0
 playwright>=1.45.0
 playwright-stealth>=1.0.6
 beautifulsoup4>=4.12.0
-duckduckgo-search>=6.0.0
-
-# Web UI & Visualization
-streamlit>=1.35.0
-
-# Compatibility constraints
-starlette>=0.37.2,<0.38.0
+ddgs>=9.0.0
+httpx>=0.27.0
+aiohttp>=3.9.0

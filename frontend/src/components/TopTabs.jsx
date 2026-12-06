@@ -6,10 +6,11 @@ export default function TopTabs({
   activeTitle,
   historyCount,
   showNewSearch,
+  splitMode,
   onNewChat,
 }) {
   return (
-    <header className="top-tabs">
+    <header className={`top-tabs ${splitMode ? "split-mode" : ""}`}>
       <div className="top-brand-title" aria-label="SmolDealz">
         SmolDealz
       </div>

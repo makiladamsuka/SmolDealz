@@ -10,7 +10,7 @@ import {
   ZoomIn,
 } from "lucide-react";
 
-const BACKEND_URL = "http://localhost:8000";
+import { BACKEND_URL } from "../config";
 
 function toScreenshotUrl(pathOrUrl) {
   if (!pathOrUrl) return null;

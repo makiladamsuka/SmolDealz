@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { flushSync } from "react-dom";
 import { AlertCircle, ArrowRight, ArrowUp, Check, Minus, Plus, SlidersHorizontal, X } from "lucide-react";
 import { useAgentSocket } from "./hooks/useAgentSocket";
+import { BACKEND_URL } from "./config";
 import Sidebar from "./components/Sidebar";
 import TopTabs from "./components/TopTabs";
 import ParallelColumns from "./components/ParallelColumns";
@@ -33,6 +34,7 @@ export default function App() {
   const [settings, setSettings] = useState(() =>
     loadLS("smoldealz_settings", {
       apiKey: "",
+      serperKey: "",
       modelId: "",
       region: "Sri Lanka",
       currency: "LKR",
@@ -145,10 +147,10 @@ export default function App() {
       let proofUrl = "";
       if (rawProof) {
         if (rawProof.startsWith("http")) proofUrl = rawProof;
-        else if (rawProof.startsWith("/screenshots/")) proofUrl = `http://localhost:8000${rawProof}`;
+        else if (rawProof.startsWith("/screenshots/")) proofUrl = `${BACKEND_URL}${rawProof}`;
         else {
           const fname = rawProof.replace(/\\/g, "/").split("/").pop();
-          if (fname) proofUrl = `http://localhost:8000/screenshots/${fname}`;
+          if (fname) proofUrl = `${BACKEND_URL}/screenshots/${fname}`;
         }
       }
       return [
@@ -287,6 +289,7 @@ export default function App() {
           activeTitle={currentRun?.intentData?.item || currentRun?.query}
           historyCount={history.length}
           showNewSearch={!isEmptyCenter}
+          splitMode={activePage === "home" && activeTab !== "history" && showInspector}
           onNewChat={() => {
             resetRun();
             setSelectedWorkerId(null);
@@ -542,6 +545,7 @@ export default function App() {
                                       runStep2(turn.intentData, {
                                         apiKey: settings.apiKey,
                                         modelId: settings.modelId,
+                                        serperKey: settings.serperKey,
                                       })
                                     }
                                   >
@@ -624,6 +628,7 @@ export default function App() {
                                       runStep3(turn.intentData, chosen, turn.mustNotBe, {
                                         apiKey: settings.apiKey,
                                         modelId: settings.modelId,
+                                        serperKey: settings.serperKey,
                                         append: false,
                                       });
                                     }}
@@ -714,6 +719,7 @@ export default function App() {
                                       runStep3(turn.intentData, untickedStores, turn.mustNotBe, {
                                         apiKey: settings.apiKey,
                                         modelId: settings.modelId,
+                                        serperKey: settings.serperKey,
                                         append: true,
                                       })
                                     }

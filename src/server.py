@@ -7,6 +7,7 @@ Run from project root:
 import asyncio
 import json
 import os
+from pathlib import Path
 from typing import Any, Callable
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -24,6 +25,7 @@ from src.scraper import (
     run_async,
     scrape_all_stores_async,
     set_reject_terms,
+    set_serper_override,
 )
 from src.state import artifacts, reset_artifacts, set_emitter
 from src.stores import get_seed_stores
@@ -82,36 +84,48 @@ def _format_user_error(exc: Exception) -> tuple[str, str]:
     return (f"{type(exc).__name__}: {raw[:240]}", "ERROR")
 
 
+# Serialize active agent/Playwright jobs so concurrent public visitors
+# don't overwrite shared in-memory state or exhaust container RAM.
+_JOB_LOCK = asyncio.Semaphore(1)
+
+
 async def _stream_thread_job(
     websocket: WebSocket,
     loop: asyncio.AbstractEventLoop,
     job_fn: Callable[[Callable[[dict[str, Any]], None]], None],
 ) -> None:
     """Run a blocking/threaded job and stream its emitted JSON events to the WebSocket."""
-    queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+    if _JOB_LOCK.locked():
+        await websocket.send_json({
+            "type": "status",
+            "message": "Another search is currently running — your request is queued...",
+        })
 
-    def emit(event: dict[str, Any]) -> None:
-        loop.call_soon_threadsafe(queue.put_nowait, event)
+    async with _JOB_LOCK:
+        queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
 
-    def runner() -> None:
-        try:
-            job_fn(emit)
-        except Exception as exc:
-            msg, code = _format_user_error(exc)
-            emit({"type": "error", "message": msg, "code": code})
-        finally:
-            # Sentinel telling the sender loop this job is finished
-            loop.call_soon_threadsafe(queue.put_nowait, None)
+        def emit(event: dict[str, Any]) -> None:
+            loop.call_soon_threadsafe(queue.put_nowait, event)
 
-    worker = asyncio.create_task(asyncio.to_thread(runner))
+        def runner() -> None:
+            try:
+                job_fn(emit)
+            except Exception as exc:
+                msg, code = _format_user_error(exc)
+                emit({"type": "error", "message": msg, "code": code})
+            finally:
+                # Sentinel telling the sender loop this job is finished
+                loop.call_soon_threadsafe(queue.put_nowait, None)
 
-    while True:
-        event = await queue.get()
-        if event is None:
-            break
-        await websocket.send_json(event)
+        worker = asyncio.create_task(asyncio.to_thread(runner))
 
-    await worker
+        while True:
+            event = await queue.get()
+            if event is None:
+                break
+            await websocket.send_json(event)
+
+        await worker
 
 
 @app.websocket("/ws")
@@ -136,11 +150,13 @@ async def websocket_endpoint(websocket: WebSocket):
                 selected_stores = msg.get("selected_stores")
                 api_key = msg.get("api_key")
                 model_id = msg.get("model_id")
+                serper_api_key = msg.get("serper_api_key")
                 previous_intent = msg.get("previous_intent")
                 current_session_offers = list(session_offers)
 
                 def run_deal_job(emit: Callable[[dict[str, Any]], None]) -> None:
                     set_clarification_mode(interactive=False)
+                    set_serper_override(serper_api_key)
                     def capture_and_emit(event: dict[str, Any]) -> None:
                         if event.get("type") == "complete" and event.get("offers"):
                             session_offers.clear()
@@ -158,6 +174,7 @@ async def websocket_endpoint(websocket: WebSocket):
                             session_offers=current_session_offers,
                         )
                     finally:
+                        set_serper_override(None)
                         set_clarification_mode(interactive=True)
 
                 await _stream_thread_job(websocket, loop, run_deal_job)
@@ -193,9 +210,11 @@ async def websocket_endpoint(websocket: WebSocket):
                 category = (intent_dict.get("category") or "electronics").strip()
                 api_key = msg.get("api_key")
                 model_id = msg.get("model_id")
+                serper_api_key = msg.get("serper_api_key")
 
                 def run_step2_job(emit: Callable[[dict[str, Any]], None]) -> None:
                     set_llm_override(api_key=api_key, model_id=model_id)
+                    set_serper_override(serper_api_key)
                     try:
                         stores = run_async(
                             discover_stores_step2_async(
@@ -207,6 +226,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         )
                         emit({"type": "step2_result", "stores": stores})
                     finally:
+                        set_serper_override(None)
                         set_llm_override(None, None)
 
                 await _stream_thread_job(websocket, loop, run_step2_job)
@@ -218,10 +238,12 @@ async def websocket_endpoint(websocket: WebSocket):
                 append_mode = bool(msg.get("append", False))
                 api_key = msg.get("api_key")
                 model_id = msg.get("model_id")
+                serper_api_key = msg.get("serper_api_key")
 
                 def run_step3_job(emit: Callable[[dict[str, Any]], None]) -> None:
                     set_emitter(emit)
                     set_llm_override(api_key=api_key, model_id=model_id)
+                    set_serper_override(serper_api_key)
                     set_reject_terms(must_not_be)
                     try:
                         if not append_mode:
@@ -265,6 +287,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         })
                     finally:
                         set_reject_terms(None)
+                        set_serper_override(None)
                         set_llm_override(None, None)
                         set_emitter(None)
 
@@ -278,13 +301,16 @@ async def websocket_endpoint(websocket: WebSocket):
                 region = (msg.get("region") or "Sri Lanka").strip()
                 api_key = msg.get("api_key")
                 model_id = msg.get("model_id")
+                serper_api_key = msg.get("serper_api_key")
 
                 def run_discovery_job(emit: Callable[[dict[str, Any]], None]) -> None:
                     set_emitter(emit)
                     set_llm_override(api_key=api_key, model_id=model_id)
+                    set_serper_override(serper_api_key)
                     try:
                         run_async(discover_stores_with_details_async(query=query, region=region))
                     finally:
+                        set_serper_override(None)
                         set_llm_override(None, None)
                         set_emitter(None)
 
@@ -292,3 +318,9 @@ async def websocket_endpoint(websocket: WebSocket):
 
     except WebSocketDisconnect:
         pass
+
+
+# Serve the compiled React frontend (`frontend/dist`) at "/" LAST so API/WS/screenshot routes match first.
+_FRONTEND_DIST = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+if _FRONTEND_DIST.is_dir():
+    app.mount("/", StaticFiles(directory=_FRONTEND_DIST, html=True), name="frontend")

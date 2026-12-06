@@ -8,7 +8,7 @@ pnpm-debug.log*
 lerna-debug.log*
 
 node_modules
-dist
+# dist is committed so Hugging Face Gradio Spaces (Python-only) can serve the pre-built UI
 dist-ssr
 *.local
 

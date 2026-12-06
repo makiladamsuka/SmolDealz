@@ -1,7 +1,7 @@
 # Core Web Server & WebSockets
 fastapi>=0.115.0
 uvicorn[standard]>=0.30.0
-websockets>=13.0
+websockets>=10.4
 
 # Core Agent & LLM
 smolagents>=1.0.0

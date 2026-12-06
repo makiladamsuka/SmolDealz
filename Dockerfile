@@ -1,0 +1,40 @@
+# --- STAGE 1: Build the React frontend ---
+FROM node:20-slim AS frontend-builder
+WORKDIR /frontend
+COPY frontend/package*.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
+# --- STAGE 2: Final Python + Playwright runtime ---
+FROM python:3.11-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    HEADLESS=true \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+    PORT=7860
+
+WORKDIR /app
+
+# Install Python dependencies and exact matching Chromium + Linux system libraries
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt \
+    && playwright install --with-deps chromium \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy backend code, entrypoint, and compiled React frontend
+COPY app.py ./
+COPY src/ ./src/
+COPY --from=frontend-builder /frontend/dist ./frontend/dist
+
+# Run as non-root user with writable screenshots directory
+RUN useradd -m -u 1000 appuser \
+    && mkdir -p /app/data/screenshots \
+    && chown -R appuser:appuser /app /ms-playwright
+
+USER appuser
+
+EXPOSE 7860
+
+CMD ["python", "app.py"]

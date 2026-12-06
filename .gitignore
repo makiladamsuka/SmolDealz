@@ -17,6 +17,14 @@ __pycache__/
 data/screenshots/*.png
 !data/screenshots/.gitkeep
 data/price_history.db
+data/stores_cache.json
+
+# Scratch / Practice Folders & Mockup Images
+test/
+.agents/
+skills-lock.json
+/*.jpg
+/*.png
 
 # IDE & OS
 .vscode/

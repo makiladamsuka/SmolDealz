@@ -93,18 +93,24 @@ async def _stream_thread_job(
     websocket: WebSocket,
     loop: asyncio.AbstractEventLoop,
     job_fn: Callable[[Callable[[dict[str, Any]], None]], None],
+    run_id: str | None = None,
 ) -> None:
     """Run a blocking/threaded job and stream its emitted JSON events to the WebSocket."""
     if _JOB_LOCK.locked():
-        await websocket.send_json({
+        queued_ev: dict[str, Any] = {
             "type": "status",
             "message": "Another search is currently running — your request is queued...",
-        })
+        }
+        if run_id:
+            queued_ev["run_id"] = run_id
+        await websocket.send_json(queued_ev)
 
     async with _JOB_LOCK:
         queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
 
         def emit(event: dict[str, Any]) -> None:
+            if run_id and "run_id" not in event:
+                event = {**event, "run_id": run_id}
             loop.call_soon_threadsafe(queue.put_nowait, event)
 
         def runner() -> None:
@@ -141,6 +147,7 @@ async def websocket_endpoint(websocket: WebSocket):
             msg = json.loads(raw)
             msg_type = msg.get("type")
             query = msg.get("query", "").strip()
+            run_id = msg.get("run_id")
 
             if msg_type == "start":
                 if not query:
@@ -177,7 +184,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         set_serper_override(None)
                         set_clarification_mode(interactive=True)
 
-                await _stream_thread_job(websocket, loop, run_deal_job)
+                await _stream_thread_job(websocket, loop, run_deal_job, run_id=run_id)
 
             elif msg_type == "step1_intent":
                 if not query:
@@ -201,7 +208,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     finally:
                         set_llm_override(None, None)
 
-                await _stream_thread_job(websocket, loop, run_step1_job)
+                await _stream_thread_job(websocket, loop, run_step1_job, run_id=run_id)
 
             elif msg_type == "step2_stores":
                 intent_dict = msg.get("intent") or {}
@@ -229,7 +236,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         set_serper_override(None)
                         set_llm_override(None, None)
 
-                await _stream_thread_job(websocket, loop, run_step2_job)
+                await _stream_thread_job(websocket, loop, run_step2_job, run_id=run_id)
 
             elif msg_type == "step3_scrape":
                 intent_dict = msg.get("intent") or {}
@@ -291,7 +298,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         set_llm_override(None, None)
                         set_emitter(None)
 
-                await _stream_thread_job(websocket, loop, run_step3_job)
+                await _stream_thread_job(websocket, loop, run_step3_job, run_id=run_id)
 
             elif msg_type == "discover_stores":
                 if not query:
@@ -314,7 +321,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         set_llm_override(None, None)
                         set_emitter(None)
 
-                await _stream_thread_job(websocket, loop, run_discovery_job)
+                await _stream_thread_job(websocket, loop, run_discovery_job, run_id=run_id)
 
     except WebSocketDisconnect:
         pass

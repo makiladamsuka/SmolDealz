@@ -9,6 +9,7 @@ export function useAgentSocket({ onRunComplete } = {}) {
   const wsRef = useRef(null);
   const turnsRef = useRef([]);
   const onCompleteRef = useRef(onRunComplete);
+  const activeRunIdRef = useRef(null);
 
   useEffect(() => {
     turnsRef.current = turns;
@@ -38,6 +39,7 @@ export function useAgentSocket({ onRunComplete } = {}) {
 
       ws.onmessage = (event) => {
       const ev = JSON.parse(event.data);
+      if (ev.run_id && ev.run_id !== activeRunIdRef.current) return;
 
       setTurns((prev) => {
         if (prev.length === 0) return prev;
@@ -135,6 +137,8 @@ export function useAgentSocket({ onRunComplete } = {}) {
     }
 
     const lastIntentTurn = [...turnsRef.current].reverse().find((t) => t.intentData);
+    const runId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    activeRunIdRef.current = runId;
     setIsRunning(true);
     setTurns((prev) => [
       ...prev,
@@ -164,6 +168,7 @@ export function useAgentSocket({ onRunComplete } = {}) {
     wsRef.current.send(
       JSON.stringify({
         type: "step1_intent",
+        run_id: runId,
         query: text,
         previous_intent: lastIntentTurn?.intentData || null,
         api_key: apiKey || null,
@@ -189,6 +194,7 @@ export function useAgentSocket({ onRunComplete } = {}) {
     wsRef.current.send(
       JSON.stringify({
         type: "step2_stores",
+        run_id: activeRunIdRef.current,
         intent: intentData,
         api_key: apiKey || null,
         model_id: modelId || null,
@@ -224,6 +230,7 @@ export function useAgentSocket({ onRunComplete } = {}) {
     wsRef.current.send(
       JSON.stringify({
         type: "step3_scrape",
+        run_id: activeRunIdRef.current,
         intent: intentData,
         selected_stores: selectedStores,
         must_not_be: mustNotBe,
@@ -236,11 +243,13 @@ export function useAgentSocket({ onRunComplete } = {}) {
   };
 
   const resetRun = () => {
+    activeRunIdRef.current = null;
     setIsRunning(false);
     setTurns([]);
   };
 
   const loadSavedRun = (savedRun) => {
+    activeRunIdRef.current = null;
     setIsRunning(false);
     setTurns([savedRun]);
   };

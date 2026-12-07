@@ -1,227 +1,188 @@
----
-title: SmolDealz
-emoji: ⚡
-colorFrom: blue
-colorTo: indigo
-sdk: gradio
-sdk_version: 5.0.0
-app_file: app.py
-pinned: false
----
+# SmolDealz
 
-# ⚡ SmolDealz (ScoutGrid): Autonomous Multi-Browser Price & Stock Agent
+SmolDealz is a multi-agent price and stock finder built with Hugging Face [`smolagents`](https://github.com/huggingface/smolagents), Playwright, FastAPI, and React. You tell it what you want to buy in plain English — like *"3x Ultrasonic Sensor HC-SR04 under Rs. 1500 in Sri Lanka"* — and it parses your constraints, discovers local stores, opens headless browsers in parallel to check live pages, and hands back the cheapest verified in-stock deal with a red-boxed screenshot as proof.
 
-> **An AI-powered hardware procurement engine built with Hugging Face `smolagents` and Playwright that parses natural-language component requests, discovers regional vendors, runs concurrent headless browser sessions, verifies live quantity-based inventory via DOM inspection, and captures visual proof of the best deal.**
+![SmolDealz home page](docs/screenshots/landing-dark.png)
 
 ---
 
-## 🎯 The Problem
-Standard web scrapers break on modern JavaScript-heavy e-commerce platforms, while generic LLM search tools (`DuckDuckGo` / `Tavily`) rely on stale search-engine index snippets that often show outdated prices or "In Stock" labels for sold-out hardware. 
+## Why I built this
 
-Even worse, if you need **3 sensors**, a store showing "In Stock" might only have **1 unit left**—something you only discover upon reaching checkout.
+If you buy electronics components or hardware locally, comparing prices is annoying:
 
-**SmolDealz** solves this using a **Two-Stage Hybrid Architecture**:
-1. **Constraint-Aware Intent Parsing & Vendor Discovery:** Extracts exact user constraints (e.g., *"I need 3 VL53L0X ToF sensors and 2 TB6612FNG drivers under Rs. 5,000 in Sri Lanka"*), identifies target components, and queries regional store registries alongside live web search.
-2. **Hybrid 3-Tier Headless Verification + Live Cart Probing:** Spins up isolated Chromium browser sessions concurrently. It leverages a low-latency 3-tier extraction pipeline (JSON-LD → Standard E-Commerce Heuristics → LLM Accessibility Tree fallback), tests actual stock quantities, and snaps high-resolution **annotated screenshots** with red bounding boxes around the price and stock count as visual proof.
+- Search engine snippets are constantly stale — a store shows up cheap on Google, then you click through and it's either out of stock or double the price.
+- Store search bars return lookalikes. Search for an `HC-SR04` and half the results are waterproof `JSN-SR04T` modules or `HC-SR501` PIR sensors.
+- Opening 5–6 tabs, checking unit prices, multiplying by quantity, and verifying stock takes way too long when you're putting together a parts list.
 
----
-
-## 💡 Key Architectural Improvements & Design Principles
-
-### 1. Cost & Latency-Optimized 3-Tier Extraction
-Passing raw HTML or full DOMs to LLMs causes massive token consumption and high latency. SmolDealz uses a tiered approach:
-* **Tier 1 (Fast & Deterministic):** Parses structured data embedded in the page (`application/ld+json`, Schema.org `Product`, and OpenGraph tags).
-* **Tier 2 (E-Commerce Heuristics):** Identifies price and stock badges using known patterns from dominant e-commerce frameworks (WooCommerce, Shopify, OpenCart, PrestaShop).
-* **Tier 3 (LLM Fallback):** For custom or heavily obfuscated single-page apps (SPAs), it strips down the DOM into an **Accessibility Tree Snapshot** and lets a fast LLM extract price, variant, and stock.
-
-### 2. Stealth Headless Browsing & Anti-Bot Protection
-Many modern electronics retailers protect their storefronts behind Cloudflare or basic bot detection. SmolDealz integrates `playwright-stealth`, user-agent rotation, and asynchronous request pacing to ensure high scraping reliability without being blocked.
-
-### 3. Quantity-Aware Stock Validation & Split-Order Math
-* **Strict Stock Filtering:** If you ask for `"3 ToF sensors"`, the agent doesn't stop at an "In Stock" badge. It parses live stock counts (`"8 in stock"`) or simulates typing `3` into the quantity input to trigger any store-side inventory limit warnings.
-* **Split-Vendor Cart Optimization:** If Store A has the cheapest price (Rs. 800) but only has **2 units**, and Store B has 10 units at Rs. 850, the agent calculates both total options: purchasing all 3 from Store B vs. splitting the order across both stores (factoring in duplicate shipping fees).
-
-### 4. Multi-Item BOM (Bill of Materials) & Landed Cost Solver
-Buying 5 sensors from 5 different stores incurs multiple delivery fees. SmolDealz evaluates **Total Landed Cost**:
-$$\text{Landed Cost} = \sum (\text{Unit Price} \times \text{Quantity}) + \sum \text{Shipping Fees}$$
-It highlights whether buying all parts from a slightly pricier single distributor is cheaper overall than paying separate shipping fees across multiple vendors.
-
-### 5. Curated Regional Registry + Open Search Hybrid
-In addition to general web searches, SmolDealz supports a curated registry (`data/stores.json`) for regional hobbyist and electronics suppliers (e.g., TRONIC.LK, Nilambara, Scion, Maker.lk), providing instant URL patterns and high-confidence scraping selectors.
-
-### 6. Visual Proof & Audit Ledger
-Before closing browser contexts, Playwright injects CSS to highlight the **Unit Price**, **Available Quantity**, and **Variant Selected** with a red border, saving a timestamped `.png` screenshot alongside a local SQLite price log.
+SmolDealz automates that loop while keeping you in control of the product spec and which stores get scraped.
 
 ---
 
-## 🧠 System Architecture & Workflow
+## How it works
+
+### 1. Ask in plain English
+Start by typing what you need, including quantity, budget, or region. Casual messages stay conversational and don't accidentally kick off a scrape.
+
+![Entering a natural-language search query](docs/screenshots/landing-light.png)
+
+### 2. Confirm the parsed product
+`IntentFinderAgent` strips out filler words, extracts quantity, region, category, and max budget, and generates a list of lookalike parts to exclude so scrapers don't pick the wrong item. You can edit the product name or adjust the quantity right in the card before moving on.
+
+![Confirming product name, quantity, budget, and lookalike exclusions](docs/screenshots/step1-confirm.png)
+
+### 3. Pick the stores to search
+SmolDealz combines curated regional seed stores (e.g., `Tronic.lk`, `Duino.lk`, `Daraz.lk`, `Scion Electronics` for Sri Lanka) with live web discovery via Serper / DuckDuckGo. Toggle which stores you want checked, or paste any custom store URL directly.
+
+![Selecting discovered stores or adding a custom URL](docs/screenshots/step2-stores.png)
+
+### 4. Compare live results side by side
+Once you hit **Start Search**, Playwright spins up concurrent headless Chromium sessions across the selected stores. Each worker runs a **Reflective Search** loop — if a store's search returns zero matches or irrelevant results, it rewrites the query and retries up to 3 times — and streams verified prices and stock back over WebSockets.
+
+![Split-screen live comparison results and product inspector](docs/screenshots/hero-results.jpg)
+
+### 5. Verify with visual proof
+Before closing each browser context, Playwright injects red highlight boxes around the matched price and stock badge on the live page and captures a screenshot. Flip to the **Proof** tab in the inspector to verify the listing yourself, check the total for your quantity, save the deal, or jump straight to the store.
+
+<p align="center">
+  <img src="docs/screenshots/proof-inspector.jpg" alt="Annotated Playwright proof screenshot highlighting stock and price" width="520" />
+</p>
+
+---
+
+## Keeping track of parts & keys
+
+When you're sourcing multiple components across sessions, everything stays local in your browser:
+
+- **Bookmarking deals:** Save verified winners to your shortlist with a running estimated total so you can compare a whole parts list before ordering.
+
+![Saved Deals shortlist](docs/screenshots/saved-deals.png)
+
+- **Reopening past runs:** Every search is cached in History — click any run to inspect the previous results immediately, or hit the refresh button to trigger a live re-scrape.
+
+![Search History with cached results and one-click re-run](docs/screenshots/search-history.png)
+
+- **Bring your own keys:** Configure your own Gemini, OpenRouter, or optional Serper API key along with your default region and currency in Settings. Keys stay strictly in browser `localStorage` and are forwarded per request — never persisted on the server.
+
+![Settings for BYOK API keys and search defaults](docs/screenshots/settings-byok.png)
+
+---
+
+## The `smolagents` architecture
+
+Under the hood, SmolDealz runs a modular multi-agent pipeline built on `smolagents.ToolCallingAgent`, coordinated through a shared in-memory blackboard (`src/state.py`):
 
 ```text
-User Request: "I need to buy 3 VL53L0X ToF sensors in Sri Lanka under Rs. 3,500"
+User Prompt ("3x Ultrasonic Sensor HC-SR04 under Rs. 1500 in Sri Lanka")
        │
        ▼
-┌─────────────────────────────────────────────────────────────┐
-│ 1. Intent Parser & Discovery (smolagents + DuckDuckGo)      │
-│  • Pydantic Output: Item="VL53L0X", Qty=3, MaxPrice=3500    │
-│  • Discovers Vendors: Store Registry + Live Web Search      │
-└────────────────────────────┬────────────────────────────────┘
-                             │ Async Worker Pool (playwright-stealth)
-        ┌────────────────────┼────────────────────┐
-        ▼                    ▼                    ▼
-┌──────────────┐     ┌──────────────┐     ┌──────────────┐
-│ Browser #1   │     │ Browser #2   │     │ Browser #3   │
-│ (TRONIC.LK)  │     │ (Nilambara)  │     │ (Maker.lk)   │
-├──────────────┤     ├──────────────┤     ├──────────────┤
-│ • Tier 1/2   │     │ • Tier 1/2   │     │ • Tier 1/2   │
-│   Extraction │     │   Extraction │     │   Extraction │
-│ • Qty >= 3?  │     │ • Qty >= 3?  │     │ • Qty >= 3?  │
-│ • Snap Proof │     │ • Snap Proof │     │ • Snap Proof │
-└──────┬───────┘     └──────┬───────┘     └──────┬───────┘
-       └─────────────────────┼────────────────────┘
-                             ▼
-┌─────────────────────────────────────────────────────────────┐
-│ 2. Cart Optimizer & Landed Cost Solver                      │
-│  • Filters out insufficient stock (or suggests split order) │
-│  • Landed Cost = Subtotal + Shipping Estimate               │
-│  • Outputs Ranked Markdown Table + Annotated Proof PNGs     │
-└─────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────┐
+│  OrchestratorAgent (src/agents/orchestrator_agent.py)    │
+│  Handles multi-turn chat, reuses discovered stores for   │
+│  follow-up queries, or resets state on new regions       │
+└──────────────────────────┬───────────────────────────────┘
+                           │
+         ┌─────────────────┼─────────────────┐
+         ▼                 ▼                 ▼
+┌─────────────────┐ ┌─────────────┐ ┌────────────────────┐
+│ IntentFinder    │ │ ItemFinder  │ │ EvaluationAgent    │
+│ Agent           │ │ Agent       │ │                    │
+│                 │ │             │ │ • Filters OOS &    │
+│ • Normalizes    │ │ • Discovers │ │   invalid prices   │
+│   part numbers  │ │   stores    │ │ • Checks quantity  │
+│ • Extracts qty, │ │ • Parallel  │ │   totals & budget  │
+│   region, max   │ │   Playwright│ │ • Ranks cheapest   │
+│ • Flags         │ │   workers   │ │   verified match   │
+│   lookalikes    │ │ • Captures  │ │   → BestDeal       │
+│   → UserIntent  │ │   proof PNG │ └────────────────────┘
+└────────┬────────┘ └──────┬──────┘            ▲
+         │                 │                   │
+         └────────► Shared Blackboard ◄────────┘
+                    (src/state.py: intent, stores, offers, best_deal)
 ```
 
----
-
-## 📂 Recommended Project Structure
-
-```text
-SmolDealz/
-├── .env.example                # Template for API keys
-├── README.md                   # Project overview & documentation
-├── requirements.txt            # Python package dependencies
-├── app.py                      # Streamlit interactive dashboard
-├── config.py                   # Central settings, timeouts, and thresholds
-├── data/
-│   ├── stores.json             # Curated store registry and selector hints
-│   ├── price_history.db        # SQLite database for historical price tracking
-│   └── screenshots/            # Saved visual proof PNGs
-├── src/
-│   ├── __init__.py
-│   ├── models.py               # Pydantic schemas (Query, Offer, BOM, Store)
-│   ├── parser.py               # smolagents intent and constraint parser
-│   ├── discovery.py            # DuckDuckGo search and store registry matcher
-│   ├── browser/
-│   │   ├── __init__.py
-│   │   ├── scraper.py          # Playwright async browser pool with stealth
-│   │   ├── extractor.py        # 3-tier extractor (JSON-LD -> Heuristics -> LLM)
-│   │   └── annotator.py        # CSS bounding box injection & screenshot capture
-│   └── optimizer/
-│       ├── __init__.py
-│       └── landed_cost.py      # Split-order & shipping bundle calculator
-└── tests/
-    ├── test_parser.py          # Intent parser unit tests
-    └── test_extractor.py       # Scraper & extraction tests
-```
+### Scraping pipeline (`src/scraper.py`)
+Sending raw HTML to an LLM for every page is slow and expensive, so extraction uses a tiered approach per worker:
+1. **Structured data first** — parses `application/ld+json` (Schema.org `Product`) and OpenGraph metadata when present.
+2. **Storefront heuristics** — handles common WooCommerce, Shopify, OpenCart, and SPA patterns directly via DOM selectors.
+3. **LLM fallback** — for unusual layouts or JS-rendered pages, strips the page down to compact text/accessibility context and extracts structured `ProductOffer` fields.
+4. **Annotated proof** — highlights the matched price and stock elements on the live page with CSS borders and saves a `.png` to `data/screenshots/`.
 
 ---
 
-## 🛠️ Tech Stack
-* **Agent Framework:** Hugging Face `smolagents` (`CodeAgent`, `@tool` decorators)
-* **LLM Engine:** OpenRouter / Google Gemini / Groq (`LiteLLMModel` or direct API client)
-* **Browser Automation:** Playwright Python (`playwright`, `playwright-stealth`)
-* **Data Validation:** Pydantic v2
-* **Storage & UI:** SQLite + Streamlit
+## Get started
 
----
+### Prerequisites
+- **Python 3.11+**
+- **Node.js 20+**
+- At least one LLM API key (**Gemini**, **OpenRouter**, or **Groq**)
+- *(Optional)* A [Serper.dev](https://serper.dev) API key for faster Google store discovery
 
-## 🚀 Getting Started
-
-### 1. Prerequisites & Environment Setup
-Ensure you have Python 3.10+ installed.
-
+### 1. Clone & install backend
 ```bash
-# Clone the repository
-git clone https://github.com/yourusername/SmolDealz.git
+git clone https://github.com/makiladamsuka/SmolDealz.git
 cd SmolDealz
 
-# Create and activate a virtual environment
 python -m venv .venv
-# On Windows:
-.venv\Scripts\activate
-# On Linux/macOS:
-source .venv/bin/activate
-```
 
-### 2. Install Dependencies
-```bash
+# Windows (PowerShell)
+.venv\Scripts\Activate.ps1
+
+# macOS / Linux
+source .venv/bin/activate
+
 pip install -r requirements.txt
 playwright install chromium
 ```
 
-*(If creating from scratch, install core dependencies:)*
-```bash
-pip install smolagents playwright playwright-stealth pydantic streamlit beautifulsoup4 litellm duckduckgo-search python-dotenv
-playwright install chromium
-```
+### 2. Configure environment variables
+Copy `.env.example` to `.env` and fill in at least one LLM key (or leave it blank and enter your key later in **Settings**):
 
-### 3. Configure Environment Variables
-Copy `.env.example` to `.env`:
 ```bash
 cp .env.example .env
 ```
 
-Set your API keys inside `.env`:
 ```env
-# Required for smolagents LLM inference:
 GEMINI_API_KEY=your_gemini_api_key_here
-# Or OpenRouter / Groq:
-OPENROUTER_API_KEY=your_openrouter_api_key_here
-GROQ_API_KEY=your_groq_api_key_here
-
-# Playwright configuration
-HEADLESS=true
-BROWSER_TIMEOUT_MS=15000
+# or OPENROUTER_API_KEY / GROQ_API_KEY
+SERPER_API_KEY=your_serper_api_key_here   # optional
 ```
 
-### 4. Run the Streamlit Dashboard
+### 3. Run in development mode
+Start the FastAPI backend on port `8000` and the Vite dev server on port `5173`:
+
 ```bash
-streamlit run app.py
+# Terminal 1 — Backend
+uvicorn src.server:app --host 0.0.0.0 --port 8000
+
+# Terminal 2 — Frontend
+cd frontend
+npm install
+npm run dev
+```
+
+Open `http://localhost:5173`.
+
+### 4. Run as a single production server
+Build the React app once and let FastAPI serve both the API and static UI on port `7860`:
+
+```bash
+cd frontend && npm install && npm run build && cd ..
+python app.py
+```
+
+Open `http://127.0.0.1:7860`.
+
+### 5. Run with Docker
+```bash
+docker build -t smoldealz .
+docker run -p 7860:7860 --env-file .env smoldealz
 ```
 
 ---
 
-## 📸 Example Output
-
-**User Prompt:** `"I need to buy 3 VL53L0X Time-of-Flight sensors for a rover build in Sri Lanka"`
-
-| Rank | Store | Stock Status | Unit Price | Total (3 Units) | Verdict & Proof |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **1 (Winner)** | **Nilambara Electronics** | **8 in stock** (Meets Qty: 3) | Rs. 850.00 | **Rs. 2,550.00** | ✅ Full quantity available ([View Listing](#) · `proof_nilambara.png`) |
-| **2** | **TRONIC.LK** | **14 in stock** (Meets Qty: 3) | Rs. 920.00 | **Rs. 2,760.00** | ✅ Full quantity available ([View Listing](#) · `proof_tronic.png`) |
-| **3 (Partial)** | **Maker.lk** | ⚠️ **Only 1 left** | Rs. 790.00 | *N/A* | ❌ Insufficient stock for 3 units (`proof_maker.png`) |
-| **4** | **Scion Electronics** | **0 in stock** | Rs. 800.00 | *N/A* | ❌ Out of Stock (`proof_scion.png`) |
-
-> **💡 Agent Tip:** *Maker.lk offers the lowest unit price (Rs. 790), but has only 1 unit remaining. Purchasing all 3 from Nilambara Electronics saves you an extra Rs. 350 in split shipping fees.*
-
----
-
-## 🗺️ Realistic Implementation Roadmap
-
-- [ ] **Phase 0: Project Setup & Schemas**
-  - Project directory scaffolding and virtual environment setup.
-  - Pydantic models for user queries, vendor listings, and stock status.
-- [ ] **Phase 1: Robust Headless Scraper MVP**
-  - Playwright browser worker with `playwright-stealth`.
-  - Tier-1 JSON-LD and Tier-2 standard e-commerce DOM extractor.
-  - Visual element bounding box injection and proof screenshot capture.
-- [ ] **Phase 2: Intent Parsing & Vendor Discovery Agent**
-  - `smolagents` natural-language query parser (extracting part name, quantity, budget, location).
-  - Hybrid discovery: Curated `data/stores.json` + DuckDuckGo search tool.
-  - Concurrent async browser worker execution (`asyncio.gather` with concurrency limits).
-- [ ] **Phase 3: Deep Stock & Cart Validation**
-  - Playwright quantity input simulation (`input[type="number"]`) to uncover hidden inventory limits.
-  - Bulk discount tier detection (`1-4`, `5-9`, `10+` tables).
-- [ ] **Phase 4: Multi-Item BOM & Landed Cost Optimizer**
-  - Multi-item parser (e.g., *"3x VL53L0X, 1x ESP32, 2x SG90 servos"*).
-  - Landed cost optimization solver (subtotal + grouped shipping).
-  - SQLite price history tracking.
-- [ ] **Phase 5: Interactive Dashboard & Deployment**
-  - Streamlit user interface with real-time browser progress updates and proof modals.
-  - Docker containerization (`mcr.microsoft.com/playwright/python`).
+## Tech stack
+- **Agents:** Hugging Face `smolagents` (`ToolCallingAgent` + `@tool` definitions), Pydantic v2
+- **Scraping:** Playwright (async Chromium + `playwright-stealth`), BeautifulSoup4, Serper / DuckDuckGo
+- **Backend:** FastAPI, Uvicorn, WebSockets
+- **Frontend:** React 19, Vite, Lucide icons
+- **Deployment:** Multi-stage Docker

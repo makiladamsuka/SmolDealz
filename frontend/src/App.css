@@ -259,24 +259,26 @@ a:focus-visible,
   align-items: flex-end;
   justify-content: space-between;
   gap: 14px;
-  padding: 2px 28px 0 0;
+  padding: 2px 0 0 0;
   min-width: 0;
 }
 
 .top-tabs.split-mode {
+  display: grid;
+  grid-template-columns: minmax(0, 1.48fr) minmax(320px, 1fr);
+  align-items: end;
+  gap: 14px;
   padding-right: 0;
 }
 
 .top-tabs.split-mode .top-brand-title {
-  flex: 1.48;
   min-width: 0;
   margin-left: 0;
 }
 
 .top-tabs.split-mode .top-tabs-group {
-  flex: 1;
-  min-width: 320px;
-  padding: 0 28px;
+  min-width: 0;
+  padding: 0;
   justify-content: flex-start;
 }
 
@@ -299,7 +301,7 @@ a:focus-visible,
   color: var(--text-muted);
   font-size: 14px;
   font-weight: 600;
-  border-radius: 16px 16px 0 0;
+  border-radius: 18px 18px 0 0;
   white-space: nowrap;
   flex-shrink: 0;
   cursor: pointer;
@@ -323,7 +325,52 @@ a:focus-visible,
   font-weight: 700;
   position: relative;
   margin-bottom: -1px;
-  z-index: var(--z-base);
+  z-index: 2;
+}
+
+/* Smooth concave fillets so the active tab melts into the panel below */
+.tab-btn.active::before,
+.tab-btn.active::after {
+  content: "";
+  position: absolute;
+  bottom: -1px;
+  width: 12px;
+  height: 12px;
+  pointer-events: none;
+}
+
+.tab-btn.active::before {
+  left: -12px;
+  border-bottom-right-radius: 12px;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  box-shadow: 4px 4px 0 3px var(--surface);
+}
+
+.tab-btn.active::after {
+  right: -12px;
+  border-bottom-left-radius: 12px;
+  border-left: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  box-shadow: -4px 4px 0 3px var(--surface);
+}
+
+/* In split mode, the first tab is flush-left with .right-col, so its left edge continues straight down */
+.top-tabs.split-mode .tab-btn.active:first-child {
+  border-top-left-radius: var(--radius-panel);
+}
+
+.top-tabs.split-mode .tab-btn.active:first-child::before {
+  display: none;
+}
+
+/* Outside split mode, tabs sit flush-right so the last tab merges straight down into the right edge */
+.top-tabs:not(.split-mode) .tab-btn.active:last-child {
+  border-top-right-radius: var(--radius-panel);
+}
+
+.top-tabs:not(.split-mode) .tab-btn.active:last-child::after {
+  display: none;
 }
 
 .tab-icon {
@@ -368,6 +415,13 @@ a:focus-visible,
   gap: 14px;
 }
 
+.two-cols.split-mode {
+  display: grid;
+  grid-template-columns: minmax(0, 1.48fr) minmax(320px, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 14px;
+}
+
 .left-col,
 .right-col {
   background: var(--surface);
@@ -407,6 +461,7 @@ a:focus-visible,
   min-width: 320px;
   gap: 14px;
   position: relative;
+  border-top-left-radius: 0;
   animation: inspector-enter 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
@@ -1985,7 +2040,8 @@ a:focus-visible,
   }
 
   .top-tabs.split-mode {
-    padding-right: 20px;
+    display: flex;
+    padding-right: 0;
   }
 
   .top-tabs.split-mode .top-brand-title,
@@ -1995,12 +2051,23 @@ a:focus-visible,
     padding: 0;
   }
 
-  .two-cols {
+  .top-tabs.split-mode .tab-btn.active:first-child {
+    border-top-left-radius: 18px;
+  }
+
+  .top-tabs.split-mode .tab-btn.active:first-child::before {
+    display: block;
+  }
+
+  .two-cols,
+  .two-cols.split-mode {
+    display: flex;
     flex-direction: column;
   }
 
   .right-col {
     min-width: 0;
+    border-top-left-radius: var(--radius-panel);
   }
 }
 

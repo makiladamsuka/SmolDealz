@@ -272,7 +272,7 @@ export default function App() {
         activePage={activePage}
         onNavigate={(page) => {
           setActivePage(page);
-          if (page === "home") setActiveTab("chat");
+          setActiveTab(page === "history" ? "history" : "chat");
         }}
         savedCount={savedItems.length}
         theme={theme}
@@ -303,6 +303,14 @@ export default function App() {
             items={savedItems}
             onRemove={(url) => setSavedItems((prev) => prev.filter((i) => i.url !== url))}
           />
+        ) : activePage === "settings" ? (
+          <SettingsView
+            settings={settings}
+            onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
+            onClearHistory={() => setHistory([])}
+            onClearSaved={() => setSavedItems([])}
+            connected={connected}
+          />
         ) : activePage === "history" || activeTab === "history" ? (
           <HistoryView
             history={history}
@@ -320,16 +328,8 @@ export default function App() {
             }}
             onClear={() => setHistory([])}
           />
-        ) : activePage === "settings" ? (
-          <SettingsView
-            settings={settings}
-            onUpdateSettings={(patch) => setSettings((prev) => ({ ...prev, ...patch }))}
-            onClearHistory={() => setHistory([])}
-            onClearSaved={() => setSavedItems([])}
-            connected={connected}
-          />
         ) : (
-          <div className="two-cols">
+          <div className={`two-cols ${showInspector ? "split-mode" : ""}`}>
             {/* ── LEFT COLUMN: GUIDED STEP-BY-STEP CHAT ── */}
             <section className={`left-col ${isEmptyCenter ? "centered-mode" : ""}`}>
               {!isEmptyCenter && (

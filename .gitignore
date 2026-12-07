@@ -26,6 +26,10 @@ skills-lock.json
 /*.jpg
 /*.png
 
+# Frontend Build Output
+frontend/dist/
+frontend/node_modules/
+
 # IDE & OS
 .vscode/
 .idea/

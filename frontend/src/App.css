@@ -2045,10 +2045,26 @@ a:focus-visible,
 
 /* ── Responsive Breakpoints ───────────────────────────────── */
 @media (max-width: 1024px) {
+  html,
+  body,
+  #root {
+    height: auto;
+    min-height: 100%;
+    overflow-x: hidden;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
   .bento-root {
     height: auto;
-    min-height: 100vh;
-    overflow: auto;
+    min-height: 100dvh;
+    overflow: visible;
+    padding-bottom: 28px;
+  }
+
+  .left-scroll {
+    overflow-y: visible;
+    flex: initial;
   }
 
   .top-tabs.split-mode {
@@ -2125,6 +2141,15 @@ a:focus-visible,
 
   .center-hero h1 {
     font-size: 24px;
+  }
+
+  .wizard-head-row {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .store-pick-grid {
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
   }
 
   .slider-slide {

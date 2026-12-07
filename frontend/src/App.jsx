@@ -364,7 +364,7 @@ export default function App() {
                   </h1>
 
                   <div className="center-input-wrap">{renderChatInput()}</div>
-                  <p className="hero-caption">Type the product you need to find the best deal.</p>
+                  <p className="hero-caption">Search electronics, ESP32/Arduino modules, mobiles, or accessories.</p>
                 </div>
               ) : (
                 <>

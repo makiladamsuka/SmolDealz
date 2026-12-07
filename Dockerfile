@@ -23,8 +23,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
     && playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy backend code, entrypoint, and compiled React frontend
-COPY app.py ./
+# Copy backend code and compiled React frontend
 COPY src/ ./src/
 COPY --from=frontend-builder /frontend/dist ./frontend/dist
 
@@ -37,4 +36,4 @@ USER appuser
 
 EXPOSE 7860
 
-CMD ["python", "app.py"]
+CMD ["uvicorn", "src.server:app", "--host", "0.0.0.0", "--port", "7860"]

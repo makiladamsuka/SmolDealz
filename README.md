@@ -167,7 +167,7 @@ Build the React app once and let FastAPI serve both the API and static UI on por
 
 ```bash
 cd frontend && npm install && npm run build && cd ..
-python app.py
+uvicorn src.server:app --host 0.0.0.0 --port 7860
 ```
 
 Open `http://127.0.0.1:7860`.

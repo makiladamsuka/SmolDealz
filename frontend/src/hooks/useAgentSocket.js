@@ -236,11 +236,13 @@ export function useAgentSocket({ onRunComplete } = {}) {
   };
 
   const resetRun = () => {
-    if (!isRunning) setTurns([]);
+    setIsRunning(false);
+    setTurns([]);
   };
 
   const loadSavedRun = (savedRun) => {
-    if (!isRunning) setTurns([savedRun]);
+    setIsRunning(false);
+    setTurns([savedRun]);
   };
 
   return {

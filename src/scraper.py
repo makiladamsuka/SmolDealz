@@ -25,8 +25,11 @@ from urllib.parse import quote_plus, urljoin, urlparse
 import warnings
 
 from bs4 import BeautifulSoup
-warnings.filterwarnings("ignore", message=".*duckduckgo_search.*")
-from duckduckgo_search import DDGS
+try:
+    from ddgs import DDGS
+except ImportError:
+    warnings.filterwarnings("ignore", message=".*duckduckgo_search.*")
+    from duckduckgo_search import DDGS
 import httpx
 from playwright.async_api import Browser, BrowserContext, Page, async_playwright
 from playwright_stealth import Stealth

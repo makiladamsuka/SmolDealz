@@ -363,9 +363,7 @@ export default function App() {
                   </h1>
 
                   <div className="center-input-wrap">{renderChatInput()}</div>
-                  <p className="hero-caption">
-                    Type the product, quantity, or budget you need — e.g. &ldquo;3 VL53L0X sensors in Sri Lanka&rdquo; or &ldquo;MacBook Air M5&rdquo;
-                  </p>
+                  <p className="hero-caption">Type the product you need to find the best deal.</p>
                 </div>
               ) : (
                 <>

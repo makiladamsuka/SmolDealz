@@ -568,6 +568,13 @@ a:focus-visible,
   width: 100%;
 }
 
+.hero-caption {
+  margin: -6px 0 0 4px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-subtle);
+}
+
 .prompt-chips {
   display: flex;
   flex-wrap: wrap;
@@ -2094,7 +2101,16 @@ a:focus-visible,
 
   .top-tabs-group {
     width: 100%;
-    overflow-x: auto;
+    overflow: visible;
+  }
+
+  .top-tabs .tab-btn.active:first-child::before {
+    display: none;
+  }
+
+  .left-col,
+  .full-panel {
+    border-top-left-radius: 0;
   }
 
   .sidebar {

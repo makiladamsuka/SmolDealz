@@ -1989,7 +1989,15 @@ async def scrape_all_stores_async(
     pw_ctx = None
     browser_inst: Browser | None = None
 
-    _CHROMIUM_ARGS = ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"]
+    _CHROMIUM_ARGS = [
+        "--no-sandbox",
+        "--disable-setuid-sandbox",
+        "--disable-dev-shm-usage",
+        "--disable-gpu",
+        "--disable-extensions",
+        "--disable-background-networking",
+        "--disable-software-rasterizer",
+    ]
 
     async def _get_browser() -> Browser:
         nonlocal pw_ctx, browser_inst

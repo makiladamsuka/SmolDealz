@@ -398,6 +398,10 @@ a:focus-visible,
 .top-brand-title {
   margin-left: -2px;
   padding: 0 0 8px 0;
+  border: none;
+  background: transparent;
+  text-align: left;
+  font-family: inherit;
   font-size: 44px;
   font-weight: 800;
   letter-spacing: -0.04em;
@@ -405,6 +409,7 @@ a:focus-visible,
   color: var(--ink);
   user-select: none;
   flex-shrink: 0;
+  cursor: pointer;
 }
 
 /* ── 2-Column Precision Layout ────────────────────────────── */

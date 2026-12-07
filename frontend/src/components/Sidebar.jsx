@@ -1,7 +1,7 @@
 import { Bookmark, Moon, Search, SlidersHorizontal, Sun } from "lucide-react";
 import BrandMark from "./BrandMark";
 
-export default function Sidebar({ activePage, onNavigate, savedCount, theme, onToggleTheme }) {
+export default function Sidebar({ activePage, onNavigate, onNewChat, savedCount, theme, onToggleTheme }) {
   const isDark = theme === "dark";
 
   return (
@@ -9,9 +9,9 @@ export default function Sidebar({ activePage, onNavigate, savedCount, theme, onT
       <button
         type="button"
         className="sidebar-logo"
-        onClick={() => onNavigate("home")}
-        title="SmolDealz"
-        aria-label="SmolDealz Home"
+        onClick={onNewChat || (() => onNavigate("home"))}
+        title="SmolDealz — New Search"
+        aria-label="SmolDealz New Search"
       >
         <BrandMark size={24} />
       </button>

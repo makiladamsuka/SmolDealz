@@ -11,9 +11,15 @@ export default function TopTabs({
 }) {
   return (
     <header className={`top-tabs ${splitMode ? "split-mode" : ""}`}>
-      <div className="top-brand-title" aria-label="SmolDealz">
+      <button
+        type="button"
+        className="top-brand-title"
+        onClick={onNewChat}
+        title="SmolDealz — New Search"
+        aria-label="SmolDealz New Search"
+      >
         SmolDealz
-      </div>
+      </button>
 
       <div className="top-tabs-group" role="tablist" aria-label="Workspace views">
         <button

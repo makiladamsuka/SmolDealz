@@ -266,6 +266,13 @@ export default function App() {
     </form>
   );
 
+  const handleNewChat = () => {
+    resetRun();
+    setSelectedWorkerId(null);
+    setActivePage("home");
+    setActiveTab("chat");
+  };
+
   return (
     <div className="bento-root">
       <Sidebar
@@ -274,6 +281,7 @@ export default function App() {
           setActivePage(page);
           setActiveTab(page === "history" ? "history" : "chat");
         }}
+        onNewChat={handleNewChat}
         savedCount={savedItems.length}
         theme={theme}
         onToggleTheme={handleToggleTheme}
@@ -290,12 +298,7 @@ export default function App() {
           historyCount={history.length}
           showNewSearch={!isEmptyCenter}
           splitMode={activePage === "home" && activeTab !== "history" && showInspector}
-          onNewChat={() => {
-            resetRun();
-            setSelectedWorkerId(null);
-            setActivePage("home");
-            setActiveTab("chat");
-          }}
+          onNewChat={handleNewChat}
         />
 
         {activePage === "saved" ? (

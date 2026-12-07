@@ -59,10 +59,10 @@ export default function App() {
     const rect = e?.currentTarget?.getBoundingClientRect();
     const x = rect ? rect.left + rect.width / 2 : 30;
     const y = rect ? rect.top + rect.height / 2 : window.innerHeight - 30;
-    const endRadius = Math.hypot(
-      Math.max(x, window.innerWidth - x),
-      Math.max(y, window.innerHeight - y)
-    );
+    const maxW = Math.max(window.innerWidth, document.documentElement.clientWidth);
+    const maxH = Math.max(window.innerHeight, document.documentElement.clientHeight);
+    const endRadius =
+      Math.hypot(Math.max(x, maxW - x), Math.max(y, maxH - y)) * 1.15;
 
     const transition = document.startViewTransition(() => {
       document.documentElement.classList.add("theme-switching");
@@ -83,8 +83,9 @@ export default function App() {
           ],
         },
         {
-          duration: 500,
-          easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+          duration: 420,
+          easing: "cubic-bezier(0.4, 0, 0.2, 1)",
+          fill: "forwards",
           pseudoElement: "::view-transition-new(root)",
         }
       );

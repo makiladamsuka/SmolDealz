@@ -28,9 +28,12 @@ COPY src/ ./src/
 COPY --from=frontend-builder /frontend/dist ./frontend/dist
 
 # Run as non-root user with writable screenshots directory
+# (a+rX / a+rwX also supports Heroku's dynamic non-root container UID)
 RUN useradd -m -u 1000 appuser \
     && mkdir -p /app/data/screenshots \
-    && chown -R appuser:appuser /app /ms-playwright
+    && chown -R appuser:appuser /app /ms-playwright \
+    && chmod -R a+rX /ms-playwright \
+    && chmod -R a+rwX /app/data
 
 USER appuser
 

@@ -3,10 +3,11 @@ import { useState } from "react";
 
 const MODEL_OPTIONS = [
   { value: "", label: "Server Default (.env)" },
-  { value: "gemini/gemini-2.0-flash", label: "Google Gemini 2.0 Flash" },
-  { value: "gemini/gemini-2.5-flash", label: "Google Gemini 2.5 Flash" },
+  { value: "groq/qwen/qwen3.8-27b", label: "Groq — Qwen 3.8 27B (Ultra Fast)" },
+  { value: "groq/openai/gpt-oss-120b", label: "Groq — GPT-OSS 120B" },
+  { value: "groq/openai/gpt-oss-20b", label: "Groq — GPT-OSS 20B" },
+  { value: "openrouter/nvidia/nemotron-3.5-lightning:free", label: "OpenRouter — Nemotron 3.5 Lightning (Free)" },
   { value: "openrouter/openai/gpt-4o-mini", label: "OpenRouter — GPT-4o Mini" },
-  { value: "openrouter/openrouter/free", label: "OpenRouter — Free Router" },
 ];
 
 export default function SettingsView({
@@ -57,7 +58,7 @@ export default function SettingsView({
           </label>
 
           <label className="field-label">
-            API Key (Gemini or OpenRouter)
+            API Key (Groq, OpenRouter, or Gemini)
             <div className="password-row">
               <input
                 type={showKey ? "text" : "password"}

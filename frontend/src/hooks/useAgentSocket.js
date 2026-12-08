@@ -39,6 +39,7 @@ export function useAgentSocket({ onRunComplete } = {}) {
 
       ws.onmessage = (event) => {
       const ev = JSON.parse(event.data);
+      if (ev.type === "ping") return;
       if (ev.run_id && ev.run_id !== activeRunIdRef.current) return;
 
       setTurns((prev) => {

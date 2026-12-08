@@ -20,6 +20,7 @@ import json
 import os
 from pathlib import Path
 import re
+import threading
 import time
 from urllib.parse import quote_plus, urljoin, urlparse
 import warnings
@@ -199,17 +200,16 @@ def _region_to_gl(region: str = "Sri Lanka") -> str:
     return mapping.get(r, "lk" if "lanka" in r else "us")
 
 
-_override_serper_key: Optional[str] = None
+_serper_local = threading.local()
 
 
 def set_serper_override(api_key: Optional[str] = None) -> None:
-    """Temporarily override SERPER_API_KEY for a WebSocket run (in memory only)."""
-    global _override_serper_key
-    _override_serper_key = (api_key or "").strip() or None
+    """Temporarily override SERPER_API_KEY for the current worker thread (in memory only)."""
+    _serper_local.api_key = (api_key or "").strip() or None
 
 
 def _get_serper_api_key() -> str:
-    return _override_serper_key or os.getenv("SERPER_API_KEY", "").strip()
+    return getattr(_serper_local, "api_key", None) or os.getenv("SERPER_API_KEY", "").strip()
 
 
 def _serper_search_sync(query: str, num: int = 12, gl: str = "lk") -> list[dict]:

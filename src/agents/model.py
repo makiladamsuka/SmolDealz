@@ -1,4 +1,5 @@
 import os
+import threading
 from typing import Any, Optional
 from dotenv import load_dotenv
 
@@ -14,8 +15,21 @@ litellm.suppress_debug_info = True
 litellm.set_verbose = False
 litellm.num_retries = 0
 
-_DEFAULT_MODEL_ID = os.getenv("OPENROUTER_MODEL", "openrouter/openrouter/free")
-_DEFAULT_API_KEY = os.getenv("OPENROUTER_API_KEY")
+def _resolve_default_api_key(model_id: str) -> Optional[str]:
+    low = (model_id or "").lower()
+    if low.startswith("groq/"):
+        return os.getenv("GROQ_API_KEY") or os.getenv("OPENROUTER_API_KEY")
+    if low.startswith("gemini/"):
+        return os.getenv("GEMINI_API_KEY") or os.getenv("OPENROUTER_API_KEY")
+    return os.getenv("OPENROUTER_API_KEY") or os.getenv("GROQ_API_KEY")
+
+
+_DEFAULT_MODEL_ID = (
+    os.getenv("LLM_MODEL")
+    or os.getenv("OPENROUTER_MODEL")
+    or ("groq/qwen/qwen3.8-27b" if os.getenv("GROQ_API_KEY") else "openrouter/nvidia/nemotron-3.5-lightning:free")
+)
+_DEFAULT_API_KEY = _resolve_default_api_key(_DEFAULT_MODEL_ID)
 
 model = LiteLLMModel(
     model_id=_DEFAULT_MODEL_ID,
@@ -24,28 +38,26 @@ model = LiteLLMModel(
     num_retries=0,
 )
 
-_override_model: Optional[LiteLLMModel] = None
-
-
-_override_api_key: Optional[str] = None
-_override_model_id: Optional[str] = None
+# Thread-local overrides so concurrent step1_intent / step2_stores threads
+# never collide with an in-flight step3_scrape thread's BYOK key or model.
+_thread_local = threading.local()
 
 
 def set_llm_override(api_key: Optional[str] = None, model_id: Optional[str] = None) -> None:
-    """Temporarily override the active LLM for a WebSocket run (in memory only)."""
-    global _override_model, _override_api_key, _override_model_id
+    """Temporarily override the active LLM for the current worker thread (in memory only)."""
     clean_key = (api_key or "").strip() or None
     clean_model = (model_id or "").strip() or None
-    _override_api_key = clean_key
-    _override_model_id = clean_model
+    _thread_local.api_key = clean_key
+    _thread_local.model_id = clean_model
 
     if not clean_key and not clean_model:
-        _override_model = None
+        _thread_local.model = None
         return
 
-    _override_model = LiteLLMModel(
-        model_id=clean_model or _DEFAULT_MODEL_ID,
-        api_key=clean_key or _DEFAULT_API_KEY,
+    resolved_model = clean_model or _DEFAULT_MODEL_ID
+    _thread_local.model = LiteLLMModel(
+        model_id=resolved_model,
+        api_key=clean_key or _resolve_default_api_key(resolved_model),
         timeout=20,
         num_retries=0,
     )
@@ -57,9 +69,9 @@ class _LLMResponse:
 
 
 def call_llm(messages: list[dict[str, Any]]):
-    """Direct fail-fast LiteLLM call (no 60s smolagents 429 backoff), honoring per-run BYOK overrides."""
-    model_id = _override_model_id or _DEFAULT_MODEL_ID
-    api_key = _override_api_key or _DEFAULT_API_KEY
+    """Direct fail-fast LiteLLM call (no 60s smolagents 429 backoff), honoring per-thread BYOK overrides."""
+    model_id = getattr(_thread_local, "model_id", None) or _DEFAULT_MODEL_ID
+    api_key = getattr(_thread_local, "api_key", None) or _resolve_default_api_key(model_id)
     resp = litellm.completion(
         model=model_id,
         api_key=api_key,

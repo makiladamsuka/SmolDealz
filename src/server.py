@@ -89,23 +89,35 @@ def _format_user_error(exc: Exception) -> tuple[str, str]:
 _JOB_LOCK = asyncio.Semaphore(1)
 
 
+async def _safe_send(websocket: WebSocket, send_lock: asyncio.Lock, payload: dict[str, Any]) -> bool:
+    """Send JSON over WebSocket under a per-connection lock; returns False if socket closed."""
+    try:
+        async with send_lock:
+            await websocket.send_json(payload)
+        return True
+    except Exception:
+        return False
+
+
 async def _stream_thread_job(
     websocket: WebSocket,
+    send_lock: asyncio.Lock,
     loop: asyncio.AbstractEventLoop,
     job_fn: Callable[[Callable[[dict[str, Any]], None]], None],
     run_id: str | None = None,
+    use_lock: bool = True,
 ) -> None:
     """Run a blocking/threaded job and stream its emitted JSON events to the WebSocket."""
-    if _JOB_LOCK.locked():
+    if use_lock and _JOB_LOCK.locked():
         queued_ev: dict[str, Any] = {
             "type": "status",
             "message": "Another search is currently running — your request is queued...",
         }
         if run_id:
             queued_ev["run_id"] = run_id
-        await websocket.send_json(queued_ev)
+        await _safe_send(websocket, send_lock, queued_ev)
 
-    async with _JOB_LOCK:
+    async def _execute() -> None:
         queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
 
         def emit(event: dict[str, Any]) -> None:
@@ -129,17 +141,42 @@ async def _stream_thread_job(
             event = await queue.get()
             if event is None:
                 break
-            await websocket.send_json(event)
+            if not await _safe_send(websocket, send_lock, event):
+                break
 
         await worker
+
+    if use_lock:
+        async with _JOB_LOCK:
+            await _execute()
+    else:
+        await _execute()
 
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
     loop = asyncio.get_running_loop()
+    send_lock = asyncio.Lock()
+    active_tasks: set[asyncio.Task] = set()
     # Per-WebSocket session memory so follow-ups ("whats tronic price") don't re-run Playwright
     session_offers: list[dict[str, Any]] = []
+
+    def spawn_job(job_fn: Callable[[Callable[[dict[str, Any]], None]], None], run_id: str | None, use_lock: bool = True) -> None:
+        task = asyncio.create_task(
+            _stream_thread_job(websocket, send_lock, loop, job_fn, run_id=run_id, use_lock=use_lock)
+        )
+        active_tasks.add(task)
+        task.add_done_callback(active_tasks.discard)
+
+    async def _heartbeat() -> None:
+        """Keep Heroku's 55s idle router timeout from dropping active WebSockets."""
+        while True:
+            await asyncio.sleep(25)
+            if not await _safe_send(websocket, send_lock, {"type": "ping"}):
+                break
+
+    heartbeat_task = asyncio.create_task(_heartbeat())
 
     try:
         while True:
@@ -184,7 +221,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         set_serper_override(None)
                         set_clarification_mode(interactive=True)
 
-                await _stream_thread_job(websocket, loop, run_deal_job, run_id=run_id)
+                spawn_job(run_deal_job, run_id=run_id, use_lock=True)
 
             elif msg_type == "step1_intent":
                 if not query:
@@ -208,7 +245,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     finally:
                         set_llm_override(None, None)
 
-                await _stream_thread_job(websocket, loop, run_step1_job, run_id=run_id)
+                spawn_job(run_step1_job, run_id=run_id, use_lock=False)
 
             elif msg_type == "step2_stores":
                 intent_dict = msg.get("intent") or {}
@@ -236,7 +273,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         set_serper_override(None)
                         set_llm_override(None, None)
 
-                await _stream_thread_job(websocket, loop, run_step2_job, run_id=run_id)
+                spawn_job(run_step2_job, run_id=run_id, use_lock=False)
 
             elif msg_type == "step3_scrape":
                 intent_dict = msg.get("intent") or {}
@@ -298,7 +335,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         set_llm_override(None, None)
                         set_emitter(None)
 
-                await _stream_thread_job(websocket, loop, run_step3_job, run_id=run_id)
+                spawn_job(run_step3_job, run_id=run_id, use_lock=True)
 
             elif msg_type == "discover_stores":
                 if not query:
@@ -321,10 +358,12 @@ async def websocket_endpoint(websocket: WebSocket):
                         set_llm_override(None, None)
                         set_emitter(None)
 
-                await _stream_thread_job(websocket, loop, run_discovery_job, run_id=run_id)
+                spawn_job(run_discovery_job, run_id=run_id, use_lock=True)
 
     except WebSocketDisconnect:
         pass
+    finally:
+        heartbeat_task.cancel()
 
 
 # Serve the compiled React frontend (`frontend/dist`) at "/" LAST so API/WS/screenshot routes match first.

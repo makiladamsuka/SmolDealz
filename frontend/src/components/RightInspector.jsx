@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ArrowUpRight,
   Bookmark,
@@ -35,6 +35,15 @@ export default function RightInspector({
 }) {
   const [dismissedProgress, setDismissedProgress] = useState(false);
   const [zoomOpen, setZoomOpen] = useState(false);
+
+  useEffect(() => {
+    if (!zoomOpen) return;
+    const onKey = (e) => {
+      if (e.key === "Escape") setZoomOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [zoomOpen]);
   const [viewMode, setViewMode] = useState("photo"); // photo | proof
 
   const workerList = Object.values(workers || {});
@@ -165,7 +174,11 @@ export default function RightInspector({
           >
             {activeImg ? (
               <>
-                <img src={activeImg} alt={title} />
+                <img
+                  src={activeImg}
+                  alt={title}
+                  className={viewMode === "proof" || (!photoUrl && proofUrl) ? "proof-preview" : ""}
+                />
                 <span className="zoom-hint" aria-hidden="true">
                   <ZoomIn size={14} strokeWidth={1.85} />
                 </span>
@@ -245,7 +258,25 @@ export default function RightInspector({
           aria-modal="true"
           aria-label="Expanded preview"
         >
-          <img src={activeImg} alt={title} />
+          <div
+            className={`lightbox-card ${
+              viewMode === "proof" || (!photoUrl && proofUrl) ? "full-shot" : ""
+            }`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              className="lightbox-close"
+              onClick={() => setZoomOpen(false)}
+              aria-label="Close preview"
+              title="Close (Esc)"
+            >
+              <X size={16} strokeWidth={2.2} />
+            </button>
+            <div className="lightbox-scroll">
+              <img src={activeImg} alt={title} />
+            </div>
+          </div>
         </div>
       )}
     </section>

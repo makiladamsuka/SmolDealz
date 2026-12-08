@@ -1556,22 +1556,106 @@ a:focus-visible,
 }
 
 /* ── Lightbox Modal ───────────────────────────────────────── */
+@keyframes lightbox-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes lightbox-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.92) translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.inspector-banner img.proof-preview {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top center;
+}
+
 .lightbox {
   position: fixed;
   inset: 0;
-  background: rgba(17, 19, 21, 0.86);
+  background: rgba(15, 18, 22, 0.82);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
   display: grid;
   place-items: center;
   z-index: var(--z-modal);
-  padding: 24px;
+  padding: 20px;
   cursor: zoom-out;
+  animation: lightbox-fade 180ms ease-out both;
 }
 
-.lightbox img {
+.lightbox-card {
+  position: relative;
+  max-width: min(1040px, 94vw);
+  max-height: 90vh;
+  border-radius: 16px;
+  overflow: hidden;
+  background: var(--surface);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+  cursor: default;
+  animation: lightbox-pop 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.lightbox-close {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 2;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(17, 19, 21, 0.78);
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: transform 150ms ease, background-color 150ms ease;
+}
+
+.lightbox-close:hover {
+  background: rgba(17, 19, 21, 0.96);
+  transform: scale(1.06);
+}
+
+.lightbox-scroll {
+  max-height: 90vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.lightbox-card img {
+  display: block;
   max-width: 92vw;
   max-height: 88vh;
-  border-radius: 14px;
+  width: auto;
+  height: auto;
   background: var(--surface);
+}
+
+.lightbox-card.full-shot {
+  width: min(1040px, 94vw);
+}
+
+.lightbox-card.full-shot img {
+  width: 100%;
+  max-width: 100%;
+  max-height: none;
+  height: auto;
 }
 
 /* ── Full Panels: Saved, History, Settings ────────────────── */

@@ -1519,7 +1519,17 @@ async def _capture_annotated_screenshot_async(
         ts = int(time.time() * 1000) % 1000000
         filename = f"{_slugify(store_name, 18)}_{_slugify(product_title, 28)}_{ts}.png"
         filepath = _SCREENSHOT_DIR / filename
-        await page.screenshot(path=str(filepath), full_page=False)
+        try:
+            doc_height = await page.evaluate(
+                "() => Math.min(Math.max(document.body?.scrollHeight || 0, document.documentElement?.scrollHeight || 0, 860), 2600)"
+            )
+            await page.screenshot(
+                path=str(filepath),
+                full_page=True,
+                clip={"x": 0, "y": 0, "width": 1280, "height": int(doc_height)},
+            )
+        except Exception:
+            await page.screenshot(path=str(filepath), full_page=False)
         return filepath.as_posix()
     except Exception as e:
         print(f"⚠️  Failed to capture screenshot for {product_title}: {e}")

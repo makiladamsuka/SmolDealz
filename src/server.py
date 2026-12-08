@@ -266,6 +266,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 item_name = (intent_dict.get("item") or query or "").strip()
                 region = (intent_dict.get("region") or "Sri Lanka").strip()
                 category = (intent_dict.get("category") or "electronics").strip()
+                exclude_stores = msg.get("exclude_stores") or []
                 api_key = msg.get("api_key")
                 model_id = msg.get("model_id")
                 serper_api_key = msg.get("serper_api_key")
@@ -280,6 +281,7 @@ async def websocket_endpoint(websocket: WebSocket):
                                 region=region,
                                 category=category,
                                 max_stores=6,
+                                exclude_domains=exclude_stores,
                             )
                         )
                         emit({"type": "step2_result", "stores": stores})

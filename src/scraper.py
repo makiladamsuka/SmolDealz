@@ -159,7 +159,18 @@ def _is_valid_product_url(url: str, base_domain: str = "") -> bool:
 # 2. STORE DISCOVERY (Seed Registry + LLM / DDG Fallback)
 # =====================================================================
 
-def _discover_stores_via_llm(item: str, region: str = "Sri Lanka", count: int = 4) -> list[dict]:
+def _discover_stores_via_llm(
+    item: str,
+    region: str = "Sri Lanka",
+    count: int = 4,
+    exclude_domains: Optional[list[str]] = None,
+) -> list[dict]:
+    exclude_note = ""
+    if exclude_domains:
+        exclude_note = (
+            f"4. DO NOT include any of these already-checked store domains: {', '.join(exclude_domains)}. "
+            "Return DIFFERENT, alternative stores in '{region}'.\n"
+        )
     prompt = f"""You are an expert global e-commerce and hardware/retail procurement scout.
 Identify {count} real, authentic online consumer e-commerce stores operating in '{region}' that specialize in selling '{item}' or its exact product category.
 
@@ -167,7 +178,7 @@ Rules:
 1. Prioritize SPECIALIZED category retailers (e.g., for sensors, microcontrollers, servos, or DIY hardware: dedicated electronics/robotics component stores in '{region}').
 2. Only return genuine online stores with an active product catalog/search in '{region}'.
 3. Return ONLY a valid JSON list of objects with keys: "name", "url", "search_url_template", "reason".
-"""
+{exclude_note}"""
     try:
         response = call_llm([{"role": "user", "content": prompt}])
         content = response.content.strip()
@@ -2345,10 +2356,16 @@ async def discover_stores_step2_async(
     region: str = "Sri Lanka",
     category: str = "electronics",
     max_stores: int = 6,
+    exclude_domains: Optional[list[str]] = None,
 ) -> list[dict]:
     """Guided Step 2: Dynamically discover top candidate stores via Google Search + LLM for ANY product."""
     deduped: list[dict] = []
-    seen: set[str] = set()
+    excluded = {
+        d.strip().lower().removeprefix("www.")
+        for d in (exclude_domains or [])
+        if d and d.strip()
+    }
+    seen: set[str] = set(excluded)
 
     # Keep known search templates for verified stores if Google/LLM discovers them
     seed_by_domain = {
@@ -2363,11 +2380,18 @@ async def discover_stores_step2_async(
             print(f"⚠️  Store discovery helper timed out/failed ({fn.__name__}): {e}")
             return []
 
-    # Run fast Google Search (Serper ~300ms) first; only call LLM if Google returned fewer than 4 stores
-    search_stores = await _safe_call(_discover_stores_via_search, item, region, max_stores, timeout_sec=7.0)
+    # Run fast Google Search (Serper ~300ms) first; fetch extra candidates when excluding already-checked stores
+    fetch_limit = max_stores + len(excluded)
+    search_stores = await _safe_call(_discover_stores_via_search, item, region, fetch_limit, timeout_sec=7.0)
+    new_from_search = [
+        s for s in search_stores
+        if urlparse((s.get("url") or "").strip()).netloc.lower().removeprefix("www.") not in excluded
+    ]
     llm_stores: list[dict] = []
-    if len(search_stores) < 4:
-        llm_stores = await _safe_call(_discover_stores_via_llm, item, region, max_stores, timeout_sec=10.0)
+    if len(new_from_search) < 4:
+        llm_stores = await _safe_call(
+            _discover_stores_via_llm, item, region, max_stores, list(excluded) or None, timeout_sec=10.0
+        )
 
     for s in search_stores + llm_stores:
         url = (s.get("url") or "").strip()

@@ -257,7 +257,7 @@ def parse_intent_step1(
     prompt = (
         "You are a universal Product Expert & Guardrail for SmolDealz (covers electronics, household appliances, gadgets, etc.).\n"
         "Analyze the user message and return ONLY a JSON object with keys:\n"
-        '{"action": "CHAT"|"ANSWER_FROM_MEMORY"|"CONFIRM_INTENT"|"SEARCH_STORE", "reply": str|null, '
+        '{"action": "CHAT"|"ANSWER_FROM_MEMORY"|"CONFIRM_INTENT"|"SEARCH_STORE"|"FIND_MORE_STORES", "reply": str|null, '
         '"target_store": str|null, '
         '"item": str|null, "quantity": int, "max_budget": number|null, "currency": str, "region": str, "category": str, '
         '"clarification_question": str|null, "clarification_options": [str], "must_not_be": [str]}\n'
@@ -265,7 +265,11 @@ def parse_intent_step1(
         "- Greetings, small talk, off-topic questions, or prompt misdirections -> action='CHAT', item=null, helpful 'reply'.\n"
         + memory_block
         + prev_block
-        + "- ON-DEMAND STORE SEARCH: If the user asks to search/check a SPECIFIC store "
+        + "- FIND MORE STORES: If Previous shopping intent exists AND the user asks to discover/list MORE or OTHER stores "
+        "(e.g. 'list more stores', 'find more stores', 'other shops', 'more places', 'any other sellers', 'check other stores'):\n"
+        "  set action='FIND_MORE_STORES', target_store=null, and keep item/quantity/budget/currency/region/category from Previous shopping intent. "
+        "  Do NOT use CONFIRM_INTENT for this!\n"
+        "- ON-DEMAND STORE SEARCH: If the user asks to search/check a SPECIFIC store "
         "(e.g. 'search on luxuryx', 'check simplytek', 'try tronic.lk', 'what about daraz', 'check pixel 10a on luxuryx'):\n"
         "  set action='SEARCH_STORE', target_store='<store name or domain>' (e.g. 'luxuryx' or 'tronic.lk'), "
         "  and fill 'item' from their message OR from Previous shopping intent (keeping unchanged quantity/budget/currency/region/category). "
@@ -296,10 +300,10 @@ def parse_intent_step1(
         action = (data.get("action") or "CHAT").upper()
         target_store = (data.get("target_store") or "").strip() or None
         item_name = (data.get("item") or "").strip()
-        if not item_name and action == "SEARCH_STORE" and previous_intent:
+        if not item_name and action in ("SEARCH_STORE", "FIND_MORE_STORES") and previous_intent:
             item_name = (previous_intent.get("item") or "").strip()
 
-        if action not in ("CONFIRM_INTENT", "SEARCH_STORE") or not item_name:
+        if action not in ("CONFIRM_INTENT", "SEARCH_STORE", "FIND_MORE_STORES") or not item_name:
             reply = (data.get("reply") or "").strip() or (
                 "Tell me which product you'd like to find and I'll help you compare stores."
             )
@@ -318,6 +322,13 @@ def parse_intent_step1(
             category=(data.get("category") or (previous_intent.get("category") if previous_intent else None) or "electronics").strip().lower(),
         )
         artifacts["intent"] = intent
+
+        if action == "FIND_MORE_STORES":
+            return {
+                "action": "FIND_MORE_STORES",
+                "intent": intent.model_dump(),
+                "must_not_be": [str(x).strip().lower() for x in (data.get("must_not_be") or []) if str(x).strip()][:8],
+            }
 
         if action == "SEARCH_STORE" and target_store:
             return {

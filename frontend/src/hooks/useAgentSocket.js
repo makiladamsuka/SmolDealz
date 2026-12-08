@@ -43,6 +43,50 @@ export function useAgentSocket({ onRunComplete } = {}) {
       if (ev.type === "ping") return;
       if (ev.run_id && ev.run_id !== activeRunIdRef.current) return;
 
+      if (ev.type === "step1_result" && ev.action === "FIND_MORE_STORES" && ev.intent) {
+        const excludeStores = Array.from(
+          new Set(
+            turnsRef.current.flatMap((t) => [
+              ...(t.scrapedStoreIds || []),
+              ...Object.keys(t.workers || {}),
+              ...(t.candidateStores || []).map((s) => s.store_id),
+            ])
+          )
+        ).filter(Boolean);
+
+        setIsRunning(true);
+        setTurns((prev) => {
+          if (prev.length === 0) return prev;
+          const updated = [...prev];
+          const idx = updated.length - 1;
+          updated[idx] = {
+            ...updated[idx],
+            step: "finding_stores",
+            intentData: ev.intent,
+            currency: ev.intent.currency || "LKR",
+            quantity: ev.intent.quantity || 1,
+            mustNotBe: ev.must_not_be || [],
+            done: false,
+          };
+          return updated;
+        });
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+          const auth = lastAuthRef.current;
+          wsRef.current.send(
+            JSON.stringify({
+              type: "step2_stores",
+              run_id: activeRunIdRef.current,
+              intent: ev.intent,
+              exclude_stores: excludeStores,
+              api_key: auth.apiKey || null,
+              model_id: auth.modelId || null,
+              serper_api_key: auth.serperKey || null,
+            })
+          );
+        }
+        return;
+      }
+
       if (ev.type === "step1_result" && ev.action === "SEARCH_STORE" && ev.intent && ev.resolved_store) {
         const target = ev.resolved_store;
         setIsRunning(true);

@@ -10,6 +10,7 @@ import RightInspector from "./components/RightInspector";
 import SavedView from "./components/SavedView";
 import HistoryView from "./components/HistoryView";
 import SettingsView from "./components/SettingsView";
+import TypewriterText from "./components/TypewriterText";
 import "./App.css";
 
 function loadLS(key, fallback) {
@@ -437,7 +438,9 @@ export default function App() {
 
                           {/* Chat / Guardrail / Session Memory Reply */}
                           {turn.step === "chat" && (
-                            <div className="bot-status-text">{turn.reply}</div>
+                            <div className="bot-status-text">
+                              <TypewriterText text={turn.reply || ""} animate={isLatest} />
+                            </div>
                           )}
 
                           {/* STEP 1: Confirm Product & Clarification */}

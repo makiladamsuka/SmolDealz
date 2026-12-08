@@ -1163,6 +1163,22 @@ a:focus-visible,
   color: var(--ink);
 }
 
+.tw-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 2px;
+  vertical-align: -0.14em;
+  background: var(--ink);
+  animation: tw-blink 0.8s steps(2, start) infinite;
+}
+
+@keyframes tw-blink {
+  to {
+    opacity: 0;
+  }
+}
+
 .best-inline-price {
   display: inline-block;
   margin-left: 4px;

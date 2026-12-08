@@ -22,6 +22,7 @@ from src.schemas import DiscoveredStore, UserIntent
 from src.scraper import (
     discover_stores_step2_async,
     discover_stores_with_details_async,
+    resolve_single_store_sync,
     run_async,
     scrape_all_stores_async,
     set_reject_terms,
@@ -230,19 +231,32 @@ async def websocket_endpoint(websocket: WebSocket):
 
                 api_key = msg.get("api_key")
                 model_id = msg.get("model_id")
+                serper_api_key = msg.get("serper_api_key")
                 previous_intent = msg.get("previous_intent")
                 current_session_offers = list(session_offers)
 
                 def run_step1_job(emit: Callable[[dict[str, Any]], None]) -> None:
                     set_llm_override(api_key=api_key, model_id=model_id)
+                    set_serper_override(serper_api_key)
                     try:
                         res = parse_intent_step1(
                             query,
                             previous_intent=previous_intent,
                             session_offers=current_session_offers,
                         )
+                        if res.get("action") == "SEARCH_STORE" and res.get("target_store"):
+                            region = (res.get("intent") or {}).get("region") or "Sri Lanka"
+                            resolved = resolve_single_store_sync(res["target_store"], region=region)
+                            if resolved:
+                                res["resolved_store"] = resolved
+                            else:
+                                res = {
+                                    "action": "CHAT",
+                                    "reply": f"I couldn't find the website for '{res['target_store']}'. Paste its URL (e.g. https://example.lk) and I'll search it right away.",
+                                }
                         emit({"type": "step1_result", **res})
                     finally:
+                        set_serper_override(None)
                         set_llm_override(None, None)
 
                 spawn_job(run_step1_job, run_id=run_id, use_lock=False)

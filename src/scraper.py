@@ -212,6 +212,82 @@ def _get_serper_api_key() -> str:
     return getattr(_serper_local, "api_key", None) or os.getenv("SERPER_API_KEY", "").strip()
 
 
+def resolve_single_store_sync(store_query: str, region: str = "Sri Lanka") -> Optional[dict]:
+    """Resolve a user-requested store name or domain (e.g. 'luxuryx' or 'tronic.lk') into a store dict."""
+    raw = (store_query or "").strip()
+    if not raw:
+        return None
+
+    # 1. Direct URL or domain (e.g. "luxuryx.lk", "https://tronic.lk")
+    if re.match(r"^https?://", raw, re.I) or (
+        "." in raw and " " not in raw and not raw.startswith(".")
+    ):
+        url = raw if re.match(r"^https?://", raw, re.I) else f"https://{raw}"
+        parsed = urlparse(url)
+        domain = parsed.netloc.lower().removeprefix("www.")
+        if domain:
+            name = domain.split(".")[0].capitalize()
+            return {
+                "store_id": domain,
+                "name": name,
+                "base_url": f"{parsed.scheme or 'https'}://{parsed.netloc}",
+                "reason": "Requested directly by user",
+                "search_url_template": None,
+            }
+
+    # 2. Match regional seed stores by name or domain
+    low = raw.lower()
+    for s in get_seed_stores(region):
+        dom = urlparse(s.url).netloc.lower().removeprefix("www.")
+        if low in s.name.lower() or low in dom:
+            return {
+                "store_id": dom or s.name.lower(),
+                "name": s.name,
+                "base_url": s.url,
+                "reason": s.reason,
+                "search_url_template": s.search_url_template,
+            }
+
+    # 3. Fast web lookup (Serper ~300ms -> DDGS fallback)
+    search_q = f"{raw} {region} online store"
+    results = _serper_search_sync(search_q, num=6, gl=_region_to_gl(region))
+    if not results:
+        try:
+            with DDGS() as ddgs:
+                results = list(ddgs.text(search_q, max_results=6))
+        except Exception:
+            results = []
+
+    skip_domains = (
+        "facebook.com", "instagram.com", "youtube.com", "tiktok.com",
+        "linkedin.com", "twitter.com", "x.com", "wikipedia.org",
+        "reddit.com", "pinterest.com", "tripadvisor.com", "yelp.com",
+    )
+    compact_q = re.sub(r"[^a-z0-9]", "", low)
+    best_fallback = None
+    for r in results:
+        href = (r.get("href") or "").strip()
+        if not href.startswith("http"):
+            continue
+        parsed = urlparse(href)
+        domain = parsed.netloc.lower().removeprefix("www.")
+        if not domain or any(sd in domain for sd in skip_domains):
+            continue
+        candidate = {
+            "store_id": domain,
+            "name": raw.strip().title() if len(raw) <= 24 else domain.split(".")[0].capitalize(),
+            "base_url": f"{parsed.scheme}://{parsed.netloc}",
+            "reason": "Resolved from user store request",
+            "search_url_template": None,
+        }
+        if compact_q and compact_q in re.sub(r"[^a-z0-9]", "", domain):
+            return candidate
+        if best_fallback is None:
+            best_fallback = candidate
+
+    return best_fallback
+
+
 def _serper_search_sync(query: str, num: int = 12, gl: str = "lk") -> list[dict]:
     """Fast Google Search via Serper.dev API (~300ms). Returns DDGS-compatible dicts or [] if unset/failed."""
     api_key = _get_serper_api_key()

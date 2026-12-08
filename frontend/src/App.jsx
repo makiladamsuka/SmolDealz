@@ -176,7 +176,11 @@ export default function App() {
     const text = input.trim();
     if (!text || isRunning) return;
     setSelectedWorkerId(null);
-    runStep1(text, { apiKey: settings.apiKey, modelId: settings.modelId });
+    runStep1(text, {
+      apiKey: settings.apiKey,
+      modelId: settings.modelId,
+      serperKey: settings.serperKey,
+    });
     setInput("");
   };
 
@@ -328,7 +332,11 @@ export default function App() {
               setSelectedWorkerId(null);
               setActivePage("home");
               setActiveTab("chat");
-              runStep1(q, { apiKey: settings.apiKey, modelId: settings.modelId });
+              runStep1(q, {
+                apiKey: settings.apiKey,
+                modelId: settings.modelId,
+                serperKey: settings.serperKey,
+              });
             }}
             onClear={() => setHistory([])}
           />

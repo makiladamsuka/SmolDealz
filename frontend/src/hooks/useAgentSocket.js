@@ -10,6 +10,7 @@ export function useAgentSocket({ onRunComplete } = {}) {
   const turnsRef = useRef([]);
   const onCompleteRef = useRef(onRunComplete);
   const activeRunIdRef = useRef(null);
+  const lastAuthRef = useRef({ apiKey: "", modelId: "", serperKey: "" });
 
   useEffect(() => {
     turnsRef.current = turns;
@@ -41,6 +42,46 @@ export function useAgentSocket({ onRunComplete } = {}) {
       const ev = JSON.parse(event.data);
       if (ev.type === "ping") return;
       if (ev.run_id && ev.run_id !== activeRunIdRef.current) return;
+
+      if (ev.type === "step1_result" && ev.action === "SEARCH_STORE" && ev.intent && ev.resolved_store) {
+        const target = ev.resolved_store;
+        setIsRunning(true);
+        setTurns((prev) => {
+          if (prev.length === 0) return prev;
+          const updated = [...prev];
+          const idx = updated.length - 1;
+          updated[idx] = {
+            ...updated[idx],
+            step: "scraping",
+            intentData: ev.intent,
+            currency: ev.intent.currency || "LKR",
+            quantity: ev.intent.quantity || 1,
+            mustNotBe: ev.must_not_be || [],
+            candidateStores: [target],
+            tickedStoreIds: [target.store_id],
+            scrapedStoreIds: [target.store_id],
+            done: false,
+          };
+          return updated;
+        });
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+          const auth = lastAuthRef.current;
+          wsRef.current.send(
+            JSON.stringify({
+              type: "step3_scrape",
+              run_id: activeRunIdRef.current,
+              intent: ev.intent,
+              selected_stores: [target],
+              must_not_be: ev.must_not_be || [],
+              append: false,
+              api_key: auth.apiKey || null,
+              model_id: auth.modelId || null,
+              serper_api_key: auth.serperKey || null,
+            })
+          );
+        }
+        return;
+      }
 
       setTurns((prev) => {
         if (prev.length === 0) return prev;
@@ -131,7 +172,7 @@ export function useAgentSocket({ onRunComplete } = {}) {
     };
   }, []);
 
-  const runStep1 = (query, { apiKey = "", modelId = "" } = {}) => {
+  const runStep1 = (query, { apiKey = "", modelId = "", serperKey = "" } = {}) => {
     const text = query.trim();
     if (!text || isRunning || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
       return;
@@ -140,6 +181,7 @@ export function useAgentSocket({ onRunComplete } = {}) {
     const lastIntentTurn = [...turnsRef.current].reverse().find((t) => t.intentData);
     const runId = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     activeRunIdRef.current = runId;
+    lastAuthRef.current = { apiKey, modelId, serperKey };
     setIsRunning(true);
     setTurns((prev) => [
       ...prev,
@@ -174,6 +216,7 @@ export function useAgentSocket({ onRunComplete } = {}) {
         previous_intent: lastIntentTurn?.intentData || null,
         api_key: apiKey || null,
         model_id: modelId || null,
+        serper_api_key: serperKey || null,
       })
     );
   };

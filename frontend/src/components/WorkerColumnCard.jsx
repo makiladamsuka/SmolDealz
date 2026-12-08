@@ -82,7 +82,11 @@ export default function WorkerColumnCard({ worker, isSelected, onSelect }) {
       </div>
 
       <div className="min-card-title">
-        {worker.title || worker.error || "No match found"}
+        {worker.title ||
+          (worker.error && /^TimeoutError/i.test(worker.error.trim())
+            ? "Store timed out (slow site)"
+            : worker.error) ||
+          "No match found"}
       </div>
 
       <div className="min-card-price-row">

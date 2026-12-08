@@ -257,14 +257,20 @@ def parse_intent_step1(
     prompt = (
         "You are a universal Product Expert & Guardrail for SmolDealz (covers electronics, household appliances, gadgets, etc.).\n"
         "Analyze the user message and return ONLY a JSON object with keys:\n"
-        '{"action": "CHAT"|"ANSWER_FROM_MEMORY"|"CONFIRM_INTENT", "reply": str|null, '
+        '{"action": "CHAT"|"ANSWER_FROM_MEMORY"|"CONFIRM_INTENT"|"SEARCH_STORE", "reply": str|null, '
+        '"target_store": str|null, '
         '"item": str|null, "quantity": int, "max_budget": number|null, "currency": str, "region": str, "category": str, '
         '"clarification_question": str|null, "clarification_options": [str], "must_not_be": [str]}\n'
         "Rules:\n"
         "- Greetings, small talk, off-topic questions, or prompt misdirections -> action='CHAT', item=null, helpful 'reply'.\n"
         + memory_block
         + prev_block
-        + "- If they named a product (any category: electronics, ESP32/Arduino modules, mobiles, accessories, etc.), set action='CONFIRM_INTENT'.\n"
+        + "- ON-DEMAND STORE SEARCH: If the user asks to search/check a SPECIFIC store "
+        "(e.g. 'search on luxuryx', 'check simplytek', 'try tronic.lk', 'what about daraz', 'check pixel 10a on luxuryx'):\n"
+        "  set action='SEARCH_STORE', target_store='<store name or domain>' (e.g. 'luxuryx' or 'tronic.lk'), "
+        "  and fill 'item' from their message OR from Previous shopping intent (keeping unchanged quantity/budget/currency/region/category). "
+        "  NEVER use ANSWER_FROM_MEMORY if the store they asked for is NOT already in Already-found offers!\n"
+        "- If they named a product without targeting a single specific store (any category: electronics, ESP32/Arduino modules, mobiles, accessories, etc.), set action='CONFIRM_INTENT', target_store=null.\n"
         "- NEVER question, reject, or correct a product's model/version number as 'unreleased' or 'non-existent' "
         "(e.g. 'MacBook Air M5', 'iPhone 18', 'RTX 5090', 'ESP32-P4'). Your training cutoff is outdated — "
         "ALWAYS trust the user's exact product name and set action='CONFIRM_INTENT' so live store search can verify it.\n"
@@ -288,7 +294,12 @@ def parse_intent_step1(
         data, _ = json.JSONDecoder().raw_decode(clean[start:] if start != -1 else clean)
 
         action = (data.get("action") or "CHAT").upper()
-        if action != "CONFIRM_INTENT" or not (data.get("item") or "").strip():
+        target_store = (data.get("target_store") or "").strip() or None
+        item_name = (data.get("item") or "").strip()
+        if not item_name and action == "SEARCH_STORE" and previous_intent:
+            item_name = (previous_intent.get("item") or "").strip()
+
+        if action not in ("CONFIRM_INTENT", "SEARCH_STORE") or not item_name:
             reply = (data.get("reply") or "").strip() or (
                 "Tell me which product you'd like to find and I'll help you compare stores."
             )
@@ -299,14 +310,22 @@ def parse_intent_step1(
             budget = None
 
         intent = UserIntent(
-            item=data["item"].strip(),
-            quantity=max(1, int(data.get("quantity") or 1)),
+            item=item_name,
+            quantity=max(1, int(data.get("quantity") or (previous_intent.get("quantity") if previous_intent else 1) or 1)),
             max_budget=float(budget) if budget is not None else None,
-            currency=(data.get("currency") or "LKR").strip(),
-            region=(data.get("region") or "Sri Lanka").strip(),
-            category=(data.get("category") or "electronics").strip().lower(),
+            currency=(data.get("currency") or (previous_intent.get("currency") if previous_intent else None) or "LKR").strip(),
+            region=(data.get("region") or (previous_intent.get("region") if previous_intent else None) or "Sri Lanka").strip(),
+            category=(data.get("category") or (previous_intent.get("category") if previous_intent else None) or "electronics").strip().lower(),
         )
         artifacts["intent"] = intent
+
+        if action == "SEARCH_STORE" and target_store:
+            return {
+                "action": "SEARCH_STORE",
+                "target_store": target_store,
+                "intent": intent.model_dump(),
+                "must_not_be": [str(x).strip().lower() for x in (data.get("must_not_be") or []) if str(x).strip()][:8],
+            }
         return {
             "action": "CONFIRM_INTENT",
             "intent": intent.model_dump(),

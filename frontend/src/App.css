@@ -1827,6 +1827,61 @@ a:focus-visible,
   align-items: center;
 }
 
+.btn-save-key {
+  padding: 0 16px;
+  height: 40px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--ink);
+  background: var(--ink);
+  color: var(--surface);
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: opacity 150ms ease;
+}
+
+.btn-save-key:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.saved-key-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.saved-key-pill {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+  font-size: 13px;
+  user-select: none;
+}
+
+.saved-key-badge {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--ok-bg);
+  color: var(--ok-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
 .settings-actions {
   display: flex;
   gap: 10px;

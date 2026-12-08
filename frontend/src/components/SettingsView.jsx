@@ -1,4 +1,4 @@
-import { Eye, EyeOff, Globe, KeyRound, Trash2 } from "lucide-react";
+import { Check, Globe, KeyRound, Lock, Trash2 } from "lucide-react";
 import { useState } from "react";
 
 const MODEL_OPTIONS = [
@@ -10,6 +10,12 @@ const MODEL_OPTIONS = [
   { value: "openrouter/openai/gpt-4o-mini", label: "OpenRouter — GPT-4o Mini" },
 ];
 
+function maskKey(key) {
+  const clean = (key || "").trim();
+  if (clean.length <= 6) return "••••••••";
+  return `••••••••••••${clean.slice(-4)}`;
+}
+
 export default function SettingsView({
   settings,
   onUpdateSettings,
@@ -17,8 +23,27 @@ export default function SettingsView({
   onClearSaved,
   connected,
 }) {
-  const [showKey, setShowKey] = useState(false);
-  const [showSerperKey, setShowSerperKey] = useState(false);
+  const [apiDraft, setApiDraft] = useState("");
+  const [serperDraft, setSerperDraft] = useState("");
+
+  const hasApiKey = Boolean(settings.apiKey?.trim());
+  const hasSerperKey = Boolean(settings.serperKey?.trim());
+
+  const handleSaveApiKey = (e) => {
+    e.preventDefault();
+    const val = apiDraft.trim();
+    if (!val) return;
+    onUpdateSettings({ apiKey: val });
+    setApiDraft("");
+  };
+
+  const handleSaveSerperKey = (e) => {
+    e.preventDefault();
+    const val = serperDraft.trim();
+    if (!val) return;
+    onUpdateSettings({ serperKey: val });
+    setSerperDraft("");
+  };
 
   return (
     <div className="full-panel">
@@ -57,49 +82,89 @@ export default function SettingsView({
             </select>
           </label>
 
-          <label className="field-label">
-            API Key (Groq, OpenRouter, or Gemini)
-            <div className="password-row">
-              <input
-                type={showKey ? "text" : "password"}
-                className="field-input mono-input"
-                value={settings.apiKey}
-                onChange={(e) => onUpdateSettings({ apiKey: e.target.value })}
-                placeholder="Paste key (never persisted to server)"
-              />
-              <button
-                type="button"
-                className="icon-sq"
-                onClick={() => setShowKey((v) => !v)}
-                title={showKey ? "Hide key" : "Show key"}
-                aria-label={showKey ? "Hide API key" : "Show API key"}
-              >
-                {showKey ? <EyeOff size={15} strokeWidth={1.75} /> : <Eye size={15} strokeWidth={1.75} />}
-              </button>
-            </div>
-          </label>
+          <div className="field-label">
+            <span>API Key (Groq, OpenRouter, or Gemini)</span>
+            {hasApiKey ? (
+              <div className="saved-key-row">
+                <div className="saved-key-pill" title="Key is locked and hidden">
+                  <Lock size={14} strokeWidth={2} />
+                  <span className="mono-num">{maskKey(settings.apiKey)}</span>
+                  <span className="saved-key-badge">
+                    <Check size={11} strokeWidth={2.5} />
+                    Saved
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn-secondary sm"
+                  onClick={() => onUpdateSettings({ apiKey: "" })}
+                >
+                  <Trash2 size={13} strokeWidth={1.75} />
+                  <span>Remove</span>
+                </button>
+              </div>
+            ) : (
+              <form className="password-row" onSubmit={handleSaveApiKey}>
+                <input
+                  type="password"
+                  className="field-input mono-input"
+                  value={apiDraft}
+                  onChange={(e) => setApiDraft(e.target.value)}
+                  placeholder="Paste key (never persisted to server)"
+                  autoComplete="off"
+                />
+                <button
+                  type="submit"
+                  className="btn-save-key"
+                  disabled={!apiDraft.trim()}
+                >
+                  Save
+                </button>
+              </form>
+            )}
+          </div>
 
-          <label className="field-label">
-            Serper API Key (Optional — Google Fast Search)
-            <div className="password-row">
-              <input
-                type={showSerperKey ? "text" : "password"}
-                className="field-input mono-input"
-                value={settings.serperKey || ""}
-                onChange={(e) => onUpdateSettings({ serperKey: e.target.value })}
-                placeholder="Optional serper.dev key (never saved to server)"
-              />
-              <button
-                type="button"
-                className="icon-sq"
-                onClick={() => setShowSerperKey((v) => !v)}
-                title={showSerperKey ? "Hide Serper key" : "Show Serper key"}
-                aria-label={showSerperKey ? "Hide Serper API key" : "Show Serper API key"}
-              >
-                {showSerperKey ? <EyeOff size={15} strokeWidth={1.75} /> : <Eye size={15} strokeWidth={1.75} />}
-              </button>
-            </div>
-          </label>
+          <div className="field-label">
+            <span>Serper API Key (Optional — Google Fast Search)</span>
+            {hasSerperKey ? (
+              <div className="saved-key-row">
+                <div className="saved-key-pill" title="Key is locked and hidden">
+                  <Lock size={14} strokeWidth={2} />
+                  <span className="mono-num">{maskKey(settings.serperKey)}</span>
+                  <span className="saved-key-badge">
+                    <Check size={11} strokeWidth={2.5} />
+                    Saved
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn-secondary sm"
+                  onClick={() => onUpdateSettings({ serperKey: "" })}
+                >
+                  <Trash2 size={13} strokeWidth={1.75} />
+                  <span>Remove</span>
+                </button>
+              </div>
+            ) : (
+              <form className="password-row" onSubmit={handleSaveSerperKey}>
+                <input
+                  type="password"
+                  className="field-input mono-input"
+                  value={serperDraft}
+                  onChange={(e) => setSerperDraft(e.target.value)}
+                  placeholder="Optional serper.dev key (never saved to server)"
+                  autoComplete="off"
+                />
+                <button
+                  type="submit"
+                  className="btn-save-key"
+                  disabled={!serperDraft.trim()}
+                >
+                  Save
+                </button>
+              </form>
+            )}
+          </div>
         </div>
 
         <div className="settings-card">

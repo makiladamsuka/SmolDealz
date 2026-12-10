@@ -71,33 +71,26 @@ When you're sourcing multiple components across sessions, everything stays local
 
 Under the hood, SmolDealz runs a modular multi-agent pipeline built on `smolagents.ToolCallingAgent`, coordinated through a shared in-memory blackboard (`src/state.py`):
 
-```text
-User Prompt ("3x Ultrasonic Sensor HC-SR04 under Rs. 1500 in Sri Lanka")
-       │
-       ▼
-┌──────────────────────────────────────────────────────────┐
-│  OrchestratorAgent (src/agents/orchestrator_agent.py)    │
-│  Handles multi-turn chat, reuses discovered stores for   │
-│  follow-up queries, or resets state on new regions       │
-└──────────────────────────┬───────────────────────────────┘
-                           │
-         ┌─────────────────┼─────────────────┐
-         ▼                 ▼                 ▼
-┌─────────────────┐ ┌─────────────┐ ┌────────────────────┐
-│ IntentFinder    │ │ ItemFinder  │ │ EvaluationAgent    │
-│ Agent           │ │ Agent       │ │                    │
-│                 │ │             │ │ • Filters OOS &    │
-│ • Normalizes    │ │ • Discovers │ │   invalid prices   │
-│   part numbers  │ │   stores    │ │ • Checks quantity  │
-│ • Extracts qty, │ │ • Parallel  │ │   totals & budget  │
-│   region, max   │ │   Playwright│ │ • Ranks cheapest   │
-│ • Flags         │ │   workers   │ │   verified match   │
-│   lookalikes    │ │ • Captures  │ │   → BestDeal       │
-│   → UserIntent  │ │   proof PNG │ └────────────────────┘
-└────────┬────────┘ └──────┬──────┘            ▲
-         │                 │                   │
-         └────────► Shared Blackboard ◄────────┘
-                    (src/state.py: intent, stores, offers, best_deal)
+```mermaid
+%%{init: {'flowchart': {'curve': 'linear'}}}%%
+flowchart TD
+    User(["User Prompt: '3x Ultrasonic Sensor HC-SR04 under Rs. 1500 in Sri Lanka'"])
+    Orch["OrchestratorAgent (src/agents/orchestrator_agent.py)\nHandles multi-turn chat, reuses discovered stores,\nor resets artifacts on new regions"]
+
+    Intent["1. IntentFinderAgent\n• Normalizes part numbers\n• Extracts qty, region & max\n• Flags lookalikes → Intent"]
+    Finder["2. ItemFinderAgent\n• Discovers regional stores\n• Parallel Playwright workers\n• Captures proof PNGs"]
+    Eval["3. EvaluationAgent\n• Filters OOS & invalid prices\n• Checks qty totals & budget\n• Ranks cheapest → BestDeal"]
+
+    Board["Shared Blackboard — src/state.py (artifacts)\n• intent: UserIntent\n• stores: List[DiscoveredStore]\n• offers: List[ProductOffer]\n• best_deal: BestDeal"]
+
+    User -->|query| Orch
+    Orch -->|1. parse| Intent
+    Orch -->|2. scrape| Finder
+    Orch -->|3. rank| Eval
+
+    Intent -->|intent| Board
+    Finder -->|stores & offers| Board
+    Eval <-->|best_deal| Board
 ```
 
 ### Scraping pipeline (`src/scraper.py`)
